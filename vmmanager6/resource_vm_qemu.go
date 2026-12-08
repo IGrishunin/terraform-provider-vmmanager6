@@ -62,6 +62,38 @@ func resourceVmQemu() *schema.Resource {
 				Default:     6000,
 				Description: "Disk Size of VM in Megabytes",
 			},
+			"disks": {
+				Type:        schema.TypeList,
+				Optional:    true,
+				ForceNew: true
+				Description: "List of disks for the VM. Overrides the deprecated 'disk' parameter.",
+				Elem: &schema.Resource{
+					Schema: map[string]*schema.Schema{
+						"size_mib": {
+							Type:        schema.TypeInt,
+							Required:    true,
+							Description: "Disk size in MiB",
+						},
+						"storage": {
+							Type:        schema.TypeInt,
+							Optional:    true,
+							Description: "Storage ID for the disk. If not set, default storage will be used.",
+						},
+						"boot_order": {
+							Type:        schema.TypeInt,
+							Optional:    true,
+							Default:     0,
+							Description: "Boot order priority. Lower values boot first.",
+						},
+						"tags": {
+							Type:        schema.TypeList,
+							Optional:    true,
+							Elem:        &schema.Schema{Type: schema.TypeInt},
+							Description: "List of tag IDs for the disk.",
+						},
+					},
+				},
+			},
 			"preset": {
 				Type:        schema.TypeInt,
 				Optional:    true,
@@ -302,6 +334,31 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 		ipv4_pools_int = append(ipv4_pools_int, ippool.(int))
 	}
 
+	var apiDisks []vm6api.DiskConfig
+
+    if v, ok := d.GetOk("disks"); ok && len(v.([]interface{})) > 0 {
+		for _, raw := range v.([]interface{}) {
+			diskMap := raw.(map[string]interface{})
+			var tags []int
+			if rawTags, ok := diskMap["tags"].([]interface{}); ok {
+				for _, t := range rawTags {
+					tags = append(tags, t.(int))
+				}
+			}
+			apiDisks = append(apiDisks, vm6api.DiskConfig{
+				SizeMib:   diskMap["size_mib"].(int),
+				Storage:   diskMap["storage"].(int),
+				BootOrder: diskMap["boot_order"].(int),
+				Tags:      tags,
+			})
+		}
+	} else {
+		apiDisks = append(apiDisks, vm6api.DiskConfig{
+			SizeMib:   d.Get("disk").(int),
+			BootOrder: 1,
+		})
+	}
+
 	// Collect recipes from config
 	recipes_config := d.Get("recipes").([]interface{})
 	var recipes_api []vm6api.RecipeConfig
@@ -317,7 +374,7 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 		Description:      d.Get("desc").(string),
 		Memory:           d.Get("memory").(int),
 		QemuCores:        d.Get("cores").(int),
-		QemuDisks:        d.Get("disk").(int),
+		Disks:            apiDisks,
 		Cluster:          d.Get("cluster").(int),
 		Node:             d.Get("node").(int),
 		Account:          d.Get("account").(int),
