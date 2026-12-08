@@ -337,7 +337,7 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 	var apiDisks []vm6api.DiskConfig
 
     if v, ok := d.GetOk("disks"); ok && len(v.([]interface{})) > 0 {
-		for _, raw := range v.([]interface{}) {
+		for i, raw := range v.([]interface{}) {
 			diskMap := raw.(map[string]interface{})
 			var tags []int
 			if rawTags, ok := diskMap["tags"].([]interface{}); ok {
@@ -345,10 +345,16 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 					tags = append(tags, t.(int))
 				}
 			}
+			//Автоматическое присвоение boot_order, если не указано явно
+			bootOrder := diskMap["boot_order"].(int)
+        	if bootOrder == 0 {
+            	bootOrder = i + 1
+        	}
+
 			apiDisks = append(apiDisks, vm6api.DiskConfig{
 				SizeMib:   diskMap["size_mib"].(int),
 				Storage:   diskMap["storage"].(int),
-				BootOrder: diskMap["boot_order"].(int),
+				BootOrder: bootOrder,
 				Tags:      tags,
 			})
 		}
