@@ -59,13 +59,13 @@ func resourceVmQemu() *schema.Resource {
 			"disk": {
 				Type:        schema.TypeInt,
 				Optional:    true,
-				Default:     6000,
+				Default:     1024,
 				Description: "Disk Size of VM in Megabytes",
 			},
 			"disks": {
 				Type:        schema.TypeList,
 				Optional:    true,
-				ForceNew: true
+				ForceNew: true,
 				Description: "List of disks for the VM. Overrides the deprecated 'disk' parameter.",
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{
