@@ -1,8 +1,8 @@
 cloud.google.com/go v0.26.0/go.mod h1:aQUYkXzVsufM+DwF1aE+0xfcU+56JwCaLick0ClmMTw=
 cloud.google.com/go v0.34.0/go.mod h1:aQUYkXzVsufM+DwF1aE+0xfcU+56JwCaLick0ClmMTw=
 github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03qcyfWMU=
-github.com/IGrishunin/vmmanager6-api-go v0.0.2 h1:80zKDGJPmh+3bu3VyrDuO5A8fvJ/Y1ZotZZR3Pa11AY=
-github.com/IGrishunin/vmmanager6-api-go v0.0.2/go.mod h1:+h/IMEH2BhqjWJsjSqPRk2GH20DqMZ4Ksy5uEK1XoFw=
+github.com/IGrishunin/vmmanager6-api-go v0.0.7 h1:xrXUCgpyUAnE/Hc8BQDctpFN96AwNugYDWX+nb+am9M=
+github.com/IGrishunin/vmmanager6-api-go v0.0.7/go.mod h1:3RSu8vvMTBiAInPrrwPVfm+r8pRGs532zBpn8tHC1DY=
 github.com/Microsoft/go-winio v0.4.14/go.mod h1:qXqCSQ3Xa7+6tgxaGTIe4Kpcdsi+P8jBhyzoq1bpyYA=
 github.com/Microsoft/go-winio v0.4.16/go.mod h1:XB6nPKklQyQ7GC9LdcBEcBl8PF76WugXOPRXwdLnMv0=
 github.com/ProtonMail/go-crypto v0.0.0-20210428141323-04723f9f07d7/go.mod h1:z4/9nQmJSSwwds7ejkxaJwO37dru3geImFUdJlaLzQo=

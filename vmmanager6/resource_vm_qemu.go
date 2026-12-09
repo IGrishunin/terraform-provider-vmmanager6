@@ -116,8 +116,8 @@ func resourceVmQemu() *schema.Resource {
 			"node": {
 				Type:        schema.TypeInt,
 				Optional:    true,
-				ForceNew:    true,
-				Default:     0,
+    			Computed:    true,
+    			ForceNew:    true,
 				Description: "VMmanager 6 node id",
 			},
 			"account": {
@@ -177,34 +177,15 @@ func resourceVmQemu() *schema.Resource {
 				},
 			},
 			"custom_interfaces": {
-				Type:        schema.TypeList,
-				Optional:    true,
-				ForceNew:    true,
-				Description: "You can set some ip address manually (use ip_name) or using pool id (ip_pool)",
+				Type:     schema.TypeList,
+				Optional: true,
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{
-						"bridge": {
-							Type:        schema.TypeString,
-							Description: "Bridge name for interface",
-							Optional:    true,
-							Default:     "vmbr0",
-						},
-						"ip_name": {
-							Type:        schema.TypeString,
-							Optional:    true,
-							Description: "Ip address to apply",
-						},
-						"ippool": {
-							Type:        schema.TypeInt,
-							Optional:    true,
-							Description: "Pool of ip addresses to apply",
-						},
-						"ip_count": {
-							Type:        schema.TypeInt,
-							Optional:    true,
-							Description: "How many ips add to this interface from ip_pool",
-							Default:     1,
-						},
+						"bridge": { Type: schema.TypeString, Optional: true, Default: "vmbr0" },
+						"ip_name":  { Type: schema.TypeString, Optional: true, ForceNew: true },
+						"ippool":   { Type: schema.TypeInt,    Optional: true, ForceNew: true },
+						"ip_count": { Type: schema.TypeInt,    Optional: true, Default: 1, ForceNew: true },
+						"iface_id": { Type: schema.TypeInt,    Computed: true, Description: "Internal. VMmanager iface id" },
 					},
 				},
 			},
@@ -443,6 +424,34 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 		}
 	}
 
+	if d.HasChange("custom_interfaces") {
+		oldRaw, newRaw := d.GetChange("custom_interfaces")
+		oldList, newList := oldRaw.([]interface{}), newRaw.([]interface{})
+		for i, raw := range newList {
+			newM := raw.(map[string]interface{})
+			newBridge := newM["bridge"].(string)
+			oldBridge := ""
+			if i < len(oldList) {
+				oldBridge = oldList[i].(map[string]interface{})["bridge"].(string)
+			}
+			if newBridge == oldBridge {
+				continue
+			}
+			ifaceId := newM["iface_id"].(int)
+			if ifaceId == 0 {
+				return diag.Errorf("custom_interfaces[%d]: iface_id unknown, run terraform refresh first", i)
+			}
+			bridgeId, err := client.BridgeIdByName(vmr, newBridge)
+			if err != nil {
+				return diag.FromErr(err)
+			}
+			logger.Debug().Int("vmid", vmID).Int("iface", ifaceId).Int("bridge_id", bridgeId).Msg("changing iface bridge")
+			if err := client.UpdateVmIfaceBridge(vmr, ifaceId, bridgeId); err != nil {
+				return diag.FromErr(err)
+			}
+		}
+	}
+
 	// VMmanager has different APIs to change things.
 	// 1. Resources
 	if d.HasChanges("cores", "memory", "cpu_mode") {
@@ -626,6 +635,27 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 		flatIpConfig = append(flatIpConfig, thisFlattenedIp)
 	}
 	if d.Set("ip_addresses", flatIpConfig); err != nil {
+		return err
+	}
+	ifaces, err := client.GetVmIfaces(vmr)
+	if err != nil {
+		return err
+	}
+	var real []vm6api.HostIface
+	for _, i := range ifaces {
+		if i.NetworkType != "vxlan" {
+			real = append(real, i)
+		}
+	}
+	ci := d.Get("custom_interfaces").([]interface{})
+	for idx, raw := range ci {
+		m := raw.(map[string]interface{})
+		if idx < len(real) {
+			m["iface_id"] = real[idx].Id
+			m["bridge"] = real[idx].Bridge // чтобы видеть drift
+		}
+	}
+	if err := d.Set("custom_interfaces", ci); err != nil {
 		return err
 	}
 
