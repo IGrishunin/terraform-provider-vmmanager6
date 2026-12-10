@@ -56,40 +56,52 @@ func resourceVmQemu() *schema.Resource {
 				Default:     512,
 				Description: "RAM Size of VM in Megabytes",
 			},
-			"disk": {
-				Type:        schema.TypeInt,
-				Optional:    true,
-				Default:     1024,
-				Description: "Disk Size of VM in Megabytes",
-			},
 			"disks": {
 				Type:        schema.TypeList,
-				Optional:    true,
-				ForceNew: true,
+				Required:    true,
 				Description: "List of disks for the VM. Overrides the deprecated 'disk' parameter.",
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{
 						"size_mib": {
-							Type:        schema.TypeInt,
-							Required:    true,
-							Description: "Disk size in MiB",
+							Type:     schema.TypeInt, 
+							Required: true,
 						},
 						"storage": {
-							Type:        schema.TypeInt,
-							Optional:    true,
-							Description: "Storage ID for the disk. If not set, default storage will be used.",
+							Type:     schema.TypeInt, 
+							Optional: true,
 						},
 						"boot_order": {
-							Type:        schema.TypeInt,
-							Optional:    true,
-							Default:     0,
-							Description: "Boot order priority. Lower values boot first.",
+							Type: schema.TypeInt, 
+							Optional: true, 
+							Default:  0,
 						},
 						"tags": {
-							Type:        schema.TypeList,
+							Type: schema.TypeList, 
+							Optional: true, 
+							Elem:     &schema.Schema{Type: schema.TypeInt},
+						},
+						"disk_id": {
+							Type: schema.TypeInt, 
+							Computed:    true, 
+							Description: "Internal. VMmanager disk id",
+						},
+						"name": {
+							Type: schema.TypeString, 
+							Computed:    true, 
+							Optional:    true, 
+							Description: "Disk name. Auto-generated if not set.",
+						},
+						"expand_part": {
+							Type:        schema.TypeString,
 							Optional:    true,
-							Elem:        &schema.Schema{Type: schema.TypeInt},
-							Description: "List of tag IDs for the disk.",
+							//Computed:    true,
+							Description: "Partition to expand when resizing",
+						},
+						"bus": {
+							Type:         schema.TypeString,
+							Optional:     true,
+							Default:      "virtio",
+							Description:  "Disk bus: virtio, scsi, ide, sata",
 						},
 					},
 				},
@@ -182,9 +194,9 @@ func resourceVmQemu() *schema.Resource {
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{
 						"bridge": { Type: schema.TypeString, Optional: true, Default: "vmbr0" },
-						"ip_name":  { Type: schema.TypeString, Optional: true, ForceNew: true },
-						"ippool":   { Type: schema.TypeInt,    Optional: true, ForceNew: true },
-						"ip_count": { Type: schema.TypeInt,    Optional: true, Default: 1, ForceNew: true },
+						"ip_name":  { Type: schema.TypeString, Optional: true },
+						"ippool":   { Type: schema.TypeInt,    Optional: true },
+						"ip_count": { Type: schema.TypeInt,    Optional: true, Default: 1 },
 						"iface_id": { Type: schema.TypeInt,    Computed: true, Description: "Internal. VMmanager iface id" },
 					},
 				},
@@ -305,7 +317,7 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 
 	pconf := meta.(*providerConfiguration)
 	lock := pmParallelBegin(pconf)
-	//defer lock.unlock()
+	defer lock.unlock()
 	client := pconf.Client
 
 	// Collect pools from config
@@ -316,33 +328,30 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 	}
 
 	var apiDisks []vm6api.DiskConfig
-
-    if v, ok := d.GetOk("disks"); ok && len(v.([]interface{})) > 0 {
-		for i, raw := range v.([]interface{}) {
-			diskMap := raw.(map[string]interface{})
-			var tags []int
-			if rawTags, ok := diskMap["tags"].([]interface{}); ok {
-				for _, t := range rawTags {
-					tags = append(tags, t.(int))
-				}
+    for i, raw := range d.Get("disks").([]interface{}) {
+		diskMap := raw.(map[string]interface{})
+		var tags []int
+		if rawTags, ok := diskMap["tags"].([]interface{}); ok {
+			for _, t := range rawTags {
+				tags = append(tags, t.(int))
 			}
-			//Автоматическое присвоение boot_order, если не указано явно
-			bootOrder := diskMap["boot_order"].(int)
-        	if bootOrder == 0 {
-            	bootOrder = i + 1
-        	}
-
-			apiDisks = append(apiDisks, vm6api.DiskConfig{
-				SizeMib:   diskMap["size_mib"].(int),
-				Storage:   diskMap["storage"].(int),
-				BootOrder: bootOrder,
-				Tags:      tags,
-			})
 		}
-	} else {
+		bootOrder := diskMap["boot_order"].(int)
+		if bootOrder == 0 {
+			bootOrder = i + 1
+		}
+		bus := diskMap["bus"].(string)
+		if bus == "virtio" {
+			bus = ""
+		}
 		apiDisks = append(apiDisks, vm6api.DiskConfig{
-			SizeMib:   d.Get("disk").(int),
-			BootOrder: 1,
+			SizeMib:    diskMap["size_mib"].(int),
+			Storage:    diskMap["storage"].(int),
+			BootOrder:  bootOrder,
+			Tags:       tags,
+			Name:       diskMap["name"].(string),
+			ExpandPart: diskMap["expand_part"].(string),
+			Bus:        bus,
 		})
 	}
 
@@ -390,14 +399,13 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 	}
 
 	log.Print("[DEBUG][QemuVmCreate] vm creation done!")
-	lock.unlock()
 	return nil
 }
 
 func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
 	pconf := meta.(*providerConfiguration)
 	lock := pmParallelBegin(pconf)
-	// create a logger for this function
+	defer lock.unlock() 
 	logger, _ := CreateSubLogger("resource_vm_update")
 
 	client := pconf.Client
@@ -408,52 +416,310 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 	vmr := vm6api.NewVmRef(vmID)
 	logger.Info().Int("vmid", vmID).Msg("Starting update of the VM resource")
 
-	// Try to get information on the vm. If this call err's out
-	// that indicates the VM does not exist.
 	_, err = client.GetVmInfo(vmr)
 	if err != nil {
 		return diag.FromErr(err)
 	}
 
-	if d.HasChange("disk") {
-		oldValuesRaw, newValuesRaw := d.GetChange("disk")
-		oldValues := oldValuesRaw.(int)
-		newValues := newValuesRaw.(int)
-		if oldValues > newValues {
-			return diag.Errorf("Can't shrink VM's disk")
+	if d.HasChange("disks") {
+		_, newRaw := d.GetChange("disks")
+		newList := newRaw.([]interface{})
+
+		realDisks, err := client.GetVmDisks(vmr)
+		if err != nil {
+			return diag.FromErr(err)
+		}
+				byId := map[int]vm6api.DiskInfo{}
+		for _, rd := range realDisks {
+			byId[rd.Id] = rd
+		}
+
+		// заранее собираем желаемые id
+		desired := map[int]bool{}
+		for _, raw := range newList {
+			m := raw.(map[string]interface{})
+			if id := m["disk_id"].(int); id != 0 {
+				desired[id] = true
+			}
+		}
+
+		for id, rd := range byId {
+			if !desired[id] && rd.IsMain {
+				return diag.Errorf("can't remove disk %d from VM %d: it is the main (boot) disk, detaching it is not allowed", id, vmID)
+			}
+		}
+
+		diskRecreated := false
+		for _, raw := range newList {
+			newM := raw.(map[string]interface{})
+			diskId := newM["disk_id"].(int)
+
+			if diskId == 0 {
+				params := map[string]interface{}{"size_mib": newM["size_mib"].(int)}
+				if n := newM["name"].(string); n != "" {
+					params["name"] = n
+				}
+				if s := newM["storage"].(int); s > 0 {
+					params["storage"] = s
+				}
+				if p := newM["expand_part"].(string); p != "" {
+					params["expand_part"] = p
+				}
+				if b := newM["bus"].(string); b != "" {
+					params["bus"] = b
+				}
+				nodeId := d.Get("node").(int)
+				account := d.Get("account").(int)
+				if _, err := client.CreateVmDisk(vmr, nodeId, account, params); err != nil {
+					return diag.FromErr(err)
+				}
+				continue
+			}
+
+			desired[diskId] = true
+			rd, ok := byId[diskId]
+			if !ok {
+				return diag.Errorf("disk %d not found on VM %d", diskId, vmID)
+			}
+
+			editParams := map[string]interface{}{}
+
+			// resize (только увеличение, live)
+			newSize := newM["size_mib"].(int)
+			if newSize < rd.SizeMib {
+				if rd.IsMain {
+					return diag.Errorf("can't shrink main (boot) disk %d: recreating it would destroy the VM OS", diskId)
+				}
+				if err := client.DeleteVmDisk(vmr, diskId); err != nil {
+					return diag.FromErr(err)
+				}
+				params := map[string]interface{}{"size_mib": newSize}
+				if n := newM["name"].(string); n != "" {
+					params["name"] = n
+				}
+				if s := newM["storage"].(int); s > 0 {
+					params["storage"] = s
+				}
+				if p := newM["expand_part"].(string); p != "" {
+					params["expand_part"] = p
+				}
+				if b := newM["bus"].(string); b != "" {
+					params["bus"] = b
+				}
+				newId, err := client.CreateVmDisk(vmr, d.Get("node").(int), d.Get("account").(int), params)
+				if err != nil {
+					return diag.FromErr(err)
+				}
+				newM["disk_id"] = newId
+				diskRecreated = true
+				continue
+			}
+			if newSize != rd.SizeMib {
+				editParams["size_mib"] = newSize
+				editParams["live_resize"] = true
+			}
+
+			// expand_part (в т.ч. очистка — поле nullable)
+			if p := newM["expand_part"].(string); p != rd.ExpandPart {
+				if p == "" {
+					editParams["expand_part"] = nil
+				} else {
+					editParams["expand_part"] = p
+				}
+			}
+
+			// bus — через подключение
+			newBus := newM["bus"].(string)
+			if newBus != "" && newBus != rd.Bus {
+				if err := client.LinkVmDisk(vmr, diskId, newBus, rd.IsMain); err != nil {
+					return diag.FromErr(err)
+				}
+			}
+
+			// rename
+			newName := newM["name"].(string)
+			if newName != "" && newName != rd.Name {
+				editParams["name"] = newName
+			}
+
+			if len(editParams) > 0 {
+				if err := client.EditVmDisk(diskId, editParams); err != nil {
+					return diag.FromErr(err)
+				}
+			}
+
+			if len(editParams) > 0 {
+				if err := client.EditVmDisk(diskId, editParams); err != nil {
+					return diag.FromErr(err)
+				}
+			}
+		}
+
+		for id := range byId {
+			if !desired[id] {
+				if err := client.DeleteVmDisk(vmr, id); err != nil {   // было client.DeleteVmDisk(id)
+					return diag.FromErr(err)
+				}
+			}
+		}
+
+		var order []map[string]interface{}
+		orderChanged := false
+
+		for i, raw := range newList {
+			m := raw.(map[string]interface{})
+			id := m["disk_id"].(int)
+			if id == 0 {
+				continue
+			}
+			want := m["boot_order"].(int)
+			if want == 0 {
+				want = i + 1
+			}
+			if rd, ok := byId[id]; ok && rd.BootOrder != want {
+				orderChanged = true
+			}
+			order = append(order, map[string]interface{}{"id": id, "boot_order": want})
+		}
+
+		seenOrder := map[int]int{}
+		for _, o := range order {
+			pos := o["boot_order"].(int)
+			id := o["id"].(int)
+			if prevId, dup := seenOrder[pos]; dup {
+				return diag.Errorf("duplicate boot_order %d: disks %d and %d", pos, prevId, id)
+			}
+			seenOrder[pos] = id
+		}
+
+		if diskRecreated {
+			orderChanged = true
+		}
+
+		if orderChanged {
+			if err := client.SetVmDiskOrder(vmr, order); err != nil {
+				return diag.FromErr(err)
+			}
 		}
 	}
 
 	if d.HasChange("custom_interfaces") {
 		oldRaw, newRaw := d.GetChange("custom_interfaces")
 		oldList, newList := oldRaw.([]interface{}), newRaw.([]interface{})
-		for i, raw := range newList {
-			newM := raw.(map[string]interface{})
-			newBridge := newM["bridge"].(string)
-			oldBridge := ""
-			if i < len(oldList) {
-				oldBridge = oldList[i].(map[string]interface{})["bridge"].(string)
+
+		realIfaces, err := client.GetVmIfaces(vmr)
+		if err != nil {
+			return diag.FromErr(err)
+		}
+		byId := map[int]vm6api.HostIface{}
+		for _, ri := range realIfaces {
+			if ri.NetworkType != "vxlan" {
+				byId[ri.Id] = ri
 			}
-			if newBridge == oldBridge {
+		}
+		oldById := map[int]map[string]interface{}{}
+		for _, raw := range oldList {
+			m := raw.(map[string]interface{})
+			if id := m["iface_id"].(int); id != 0 {
+				oldById[id] = m
+			}
+		}
+
+		desired := map[int]bool{}
+		ipChangedAny := false
+
+		for _, raw := range newList {
+			newM := raw.(map[string]interface{})
+			ifaceId := newM["iface_id"].(int)
+
+			if ifaceId == 0 {
+				br, err := client.GetNodeBridge(vmr, newM["bridge"].(string))
+				if err != nil {
+					return diag.FromErr(err)
+				}
+				params := map[string]interface{}{
+					"bridge_id":       br.Id,
+					"is_main_network": br.IsMainNetwork,
+				}
+				ipName := newM["ip_name"].(string)
+				if ipName != "" {
+					params["ip_name"] = ipName // ручной режим при создании работает
+				} else {
+					params["no_ip"] = true
+				}
+				newId, err := client.CreateVmIface(vmr, params)
+				if err != nil {
+					return diag.FromErr(err)
+				}
+				if ipName == "" {
+					ri := vm6api.HostIface{Id: newId, IsMainNetwork: br.IsMainNetwork}
+					if err := updateIfaceIp(client, vmr, newId, ri, newM); err != nil {
+						return diag.FromErr(err)
+					}
+				}
+				ipChangedAny = true
 				continue
 			}
-			ifaceId := newM["iface_id"].(int)
-			if ifaceId == 0 {
-				return diag.Errorf("custom_interfaces[%d]: iface_id unknown, run terraform refresh first", i)
+
+			desired[ifaceId] = true
+			ri, ok := byId[ifaceId]
+			if !ok {
+				return diag.Errorf("iface %d not found on VM %d", ifaceId, vmID)
 			}
-			bridgeId, err := client.BridgeIdByName(vmr, newBridge)
+			oldM := oldById[ifaceId]
+			if oldM == nil {
+				continue
+			}
+			if newM["bridge"].(string) != oldM["bridge"].(string) {
+				bridgeId, err := client.BridgeIdByName(vmr, newM["bridge"].(string))
+				if err != nil {
+					return diag.FromErr(err)
+				}
+				if err := client.UpdateVmIfaceBridge(vmr, ifaceId, bridgeId); err != nil {
+					return diag.FromErr(err)
+				}
+			}
+			if newM["ip_name"].(string) != oldM["ip_name"].(string) ||
+				newM["ippool"].(int) != oldM["ippool"].(int) ||
+				newM["ip_count"].(int) != oldM["ip_count"].(int) {
+				if err := updateIfaceIp(client, vmr, ifaceId, ri, newM); err != nil {
+					return diag.FromErr(err)
+				}
+				ipChangedAny = true
+			}
+		}
+
+		for id := range byId {
+			if !desired[id] {
+				if err := client.DeleteVmIface(vmr, id); err != nil {
+					return diag.FromErr(err)
+				}
+				ipChangedAny = true
+			}
+		}
+
+		if ipChangedAny {
+			ipconfig, err := vm6api.NewConfigQemuIpsFromApi(vmr, client)
 			if err != nil {
 				return diag.FromErr(err)
 			}
-			logger.Debug().Int("vmid", vmID).Int("iface", ifaceId).Int("bridge_id", bridgeId).Msg("changing iface bridge")
-			if err := client.UpdateVmIfaceBridge(vmr, ifaceId, bridgeId); err != nil {
+			domain := d.Get("domain").(string)
+			flat := make([]map[string]interface{}, 0, len(ipconfig))
+			for _, ip := range ipconfig {
+				if err := client.UpdatePtr(ip.Id, domain); err != nil {
+					return diag.FromErr(err)
+				}
+				flat = append(flat, map[string]interface{}{
+					"domain": domain, "family": ip.Family, "id": ip.Id, "netid": ip.NetId,
+					"gateway": ip.Gateway, "addr": ip.Addr, "mask": ip.Mask,
+				})
+			}
+			if err := d.Set("ip_addresses", flat); err != nil {
 				return diag.FromErr(err)
 			}
 		}
 	}
 
-	// VMmanager has different APIs to change things.
-	// 1. Resources
 	if d.HasChanges("cores", "memory", "cpu_mode") {
 		config := vm6api.ResourcesQemu{
 			Cores:   d.Get("cores").(int),
@@ -508,18 +774,6 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 			return diag.FromErr(err)
 		}
 	}
-	// 6. Disk
-	if d.HasChange("disk") {
-		config := vm6api.ConfigDisk{
-			Size: d.Get("disk").(int),
-			Id:   d.Get("disk_id").(int),
-		}
-		logger.Debug().Int("vmid", vmID).Msgf("Updating VM with the following configuration: %+v", config)
-		err = config.UpdateDisk(client)
-		if err != nil {
-			return diag.FromErr(err)
-		}
-	}
 	// 7. Domain
 	if d.HasChange("domain") {
 		vmIps := d.Get("ip_addresses").([]interface{})
@@ -539,7 +793,6 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 		d.Set("ip_addresses", flatIpConfig)
 	}
 	var diags diag.Diagnostics
-	lock.unlock()
 	return diags
 }
 
@@ -609,7 +862,6 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 	d.Set("desc", config.Description)
 	d.Set("memory", config.Memory)
 	d.Set("cores", config.QemuCores)
-	d.Set("disk", config.QemuDisks.Size)
 	d.Set("cluster", config.Cluster.Id)
 	d.Set("node", config.Node.Id)
 	d.Set("account", config.Account.Id)
@@ -647,15 +899,132 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 			real = append(real, i)
 		}
 	}
+	realById := map[int]vm6api.HostIface{}
+	for _, ri := range real {
+		realById[ri.Id] = ri
+	}
+	matched := map[int]bool{}
+
 	ci := d.Get("custom_interfaces").([]interface{})
 	for idx, raw := range ci {
 		m := raw.(map[string]interface{})
-		if idx < len(real) {
-			m["iface_id"] = real[idx].Id
-			m["bridge"] = real[idx].Bridge // чтобы видеть drift
+		id := m["iface_id"].(int)
+
+		var ri vm6api.HostIface
+		found := false
+		if id != 0 {
+			ri, found = realById[id] // матч по сохранённому id
+		} else if idx < len(real) {
+			ri = real[idx] // fallback для импорта / первого read
+			found = true
+		}
+		if !found {
+			// интерфейс удалён через UI
+			m["iface_id"] = 0
+			m["ip_name"] = ""
+			m["ip_count"] = 0
+			continue
+		}
+		matched[ri.Id] = true
+		m["iface_id"] = ri.Id
+		m["bridge"] = ri.Bridge
+		if m["ip_name"].(string) != "" {
+			if len(ri.Ip) > 0 {
+				m["ip_name"] = ri.Ip[0]
+			} else {
+				m["ip_name"] = ""
+			}
+		} else if m["ippool"].(int) != 0 {
+			m["ip_count"] = len(ri.Ip)
+		}
+	}
+
+	// интерфейсы, добавленные через UI: есть в API, но нет в конфиге
+	for _, ri := range real {
+		if !matched[ri.Id] {
+			extra := map[string]interface{}{
+				"iface_id": ri.Id,
+				"bridge":   ri.Bridge,
+				"ip_name":  "",
+				"ippool":   0,
+				"ip_count": len(ri.Ip),
+			}
+			if len(ri.Ip) > 0 {
+				extra["ip_name"] = ri.Ip[0]
+			}
+			ci = append(ci, extra)
 		}
 	}
 	if err := d.Set("custom_interfaces", ci); err != nil {
+		return err
+	}
+	realDisks, err := client.GetVmDisks(vmr)
+	if err != nil {
+		return err
+	}
+		diskById := map[int]vm6api.DiskInfo{}
+	diskByBoot := map[int]vm6api.DiskInfo{}
+	for _, rd := range realDisks {
+		diskById[rd.Id] = rd
+		diskByBoot[rd.BootOrder] = rd
+	}
+	matchedDisks := map[int]bool{}
+
+	ds := d.Get("disks").([]interface{})
+	for idx, raw := range ds {
+		m := raw.(map[string]interface{})
+		id := m["disk_id"].(int)
+
+		var rd vm6api.DiskInfo
+		found := false
+		if id != 0 {
+			rd, found = diskById[id]
+		} else {
+			want := m["boot_order"].(int)
+			if want == 0 {
+				want = idx + 1
+			}
+			rd, found = diskByBoot[want]
+			if !found && idx < len(realDisks) {
+				rd = realDisks[idx]
+				found = true
+			}
+		}
+		if !found {
+			// диск удалён через UI — помечаем как новый
+			m["disk_id"] = 0
+			m["name"] = ""
+			continue
+		}
+		matchedDisks[rd.Id] = true
+		m["disk_id"] = rd.Id
+		m["name"] = rd.Name
+		m["size_mib"] = rd.SizeMib
+		m["boot_order"] = rd.BootOrder
+		m["bus"] = rd.Bus
+		m["expand_part"] = rd.ExpandPart
+	}
+
+	// диски, добавленные через UI: есть в API, но нет в конфиге
+	for _, rd := range realDisks {
+		if !matchedDisks[rd.Id] {
+			var tags []interface{}
+			for _, t := range rd.Tags {
+				tags = append(tags, t)
+			}
+			ds = append(ds, map[string]interface{}{
+				"disk_id":     rd.Id,
+				"name":        rd.Name,
+				"size_mib":    rd.SizeMib,
+				"boot_order":  rd.BootOrder,
+				"bus":         rd.Bus,
+				"expand_part": rd.ExpandPart,
+				"storage":     rd.Storage.Id,
+				"tags":        tags,
+			})
+		}
+	}
+	if err := d.Set("disks", ds); err != nil {
 		return err
 	}
 
@@ -665,4 +1034,69 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 	logger.Debug().Int("vmid", vmID).Msgf("Finished VM read resulting in data: '%+v'", string(jsonString))
 
 	return nil
+}
+
+func updateIfaceIp(client *vm6api.Client, vmr *vm6api.VmRef, ifaceId int, ri vm6api.HostIface, newM map[string]interface{}) error {
+	ipName, _ := newM["ip_name"].(string)
+
+	// 1. Ручной адрес — через ip_settings (это у вас работает)
+	if ipName != "" {
+		return client.UpdateVmIfaceIpSettings(vmr, ifaceId, map[string]interface{}{
+			"is_main_network": ri.IsMainNetwork,
+			"ip_name":         ipName,
+		})
+	}
+
+	// 2. Пул
+	cnt, _ := newM["ip_count"].(int)
+	if cnt <= 0 {
+		cnt = 1
+	}
+	pool, _ := newM["ippool"].(int)
+	if pool <= 0 {
+		return fmt.Errorf("iface %d: ippool must be set when ip_name is empty", ifaceId)
+	}
+
+	// 2a. Снять текущие адреса этого интерфейса (host/ip добавляет, а не заменяет)
+	if len(ri.Ip) > 0 {
+		ips, err := client.GetVmIpsInfo(vmr)
+		if err != nil {
+			return err
+		}
+		idByAddr := map[string]int{}
+		for _, raw := range ips {
+			m, ok := raw.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			addr, _ := m["ip_addr"].(string)
+			id, _ := m["id"].(float64)
+			if addr != "" {
+				idByAddr[addr] = int(id)
+			}
+		}
+		for _, addr := range ri.Ip {
+			if id, ok := idByAddr[addr]; ok {
+				if err := client.DeleteIp(id); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	// 2b. Выдать из пула, нацелившись на конкретный интерфейс
+	clusterIf := 0
+	if !ri.IsMainNetwork {
+		clusterIf = 1
+	}
+	return client.AddVmIp(vmr, map[string]interface{}{
+		"interfaces": []map[string]interface{}{
+			{
+				"cluster_interface": clusterIf,
+				"host_interface":    ifaceId,
+				"ipv4_number":       cnt,
+				"ipv4_pool":         []int{pool},
+			},
+		},
+	})
 }
