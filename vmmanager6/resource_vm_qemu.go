@@ -1023,17 +1023,22 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 		}
 	}
 	// 2. VM settings
-	if d.HasChanges("name", "desc") {
-		config := vm6api.UpdateConfigQemu{
-			Name:        d.Get("name").(string),
-			Description: d.Get("desc").(string),
-		}
-		logger.Debug().Int("vmid", vmID).Msgf("Updating VM with the following configuration: %+v", config)
-		err = config.UpdateConfig(vmr, client)
-		if err != nil {
+	if d.HasChange("name") {
+		newName := d.Get("name").(string)
+		logger.Debug().Int("vmid", vmID).Msgf("Renaming VM to %s", newName)
+		if err := client.RenameVm(vmr, newName); err != nil {
 			return diag.FromErr(err)
 		}
-
+	}
+	// Описание — через edit_host
+	if d.HasChange("desc") {
+		config := vm6api.UpdateConfigQemu{
+			Description: d.Get("desc").(string),
+		}
+		logger.Debug().Int("vmid", vmID).Msgf("Updating VM description: %+v", config)
+		if err := config.UpdateConfig(vmr, client); err != nil {
+			return diag.FromErr(err)
+		}
 	}
 	// 3. Change OS
 	if d.HasChange("os") {
