@@ -1010,15 +1010,15 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 		}
 	}
 
-	if d.HasChanges("cores", "memory", "cpu_mode") {
+	if d.HasChanges("cores", "memory", "cpu_mode", "anti_spoofing") {
 		config := vm6api.ResourcesQemu{
-			Cores:   d.Get("cores").(int),
-			Memory:  d.Get("memory").(int),
-			CpuMode: d.Get("cpu_mode").(string),
+			Cores:        d.Get("cores").(int),
+			Memory:       d.Get("memory").(int),
+			CpuMode:      d.Get("cpu_mode").(string),
+			AntiSpoofing: d.Get("anti_spoofing").(bool),
 		}
-		logger.Debug().Int("vmid", vmID).Msgf("Updating VM with the following configuration: %+v", config)
-		err = config.UpdateResources(vmr, client)
-		if err != nil {
+		logger.Debug().Int("vmid", vmID).Msgf("Updating VM resources: %+v", config)
+		if err := config.UpdateResources(vmr, client); err != nil {
 			return diag.FromErr(err)
 		}
 	}
@@ -1030,13 +1030,9 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 			return diag.FromErr(err)
 		}
 	}
-	// Описание — через edit_host
+	// Описание — отдельная операция comment
 	if d.HasChange("desc") {
-		config := vm6api.UpdateConfigQemu{
-			Description: d.Get("desc").(string),
-		}
-		logger.Debug().Int("vmid", vmID).Msgf("Updating VM description: %+v", config)
-		if err := config.UpdateConfig(vmr, client); err != nil {
+		if err := client.SetVmComment(vmr, d.Get("desc").(string)); err != nil {
 			return diag.FromErr(err)
 		}
 	}
@@ -1055,10 +1051,15 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 	}
 	// 4. Change password
 	if d.HasChange("password") {
-		logger.Debug().Int("vmid", vmID).Msgf("Updating VM password")
-		err = client.ChangePassword(vmr, d.Get("password").(string))
-		if err != nil {
-			return diag.FromErr(err)
+		newPass := d.Get("password").(string)
+		logger.Debug().Int("vmid", vmID).Msg("Updating VM password")
+		if err := client.ChangePassword(vmr, newPass); err != nil {
+			// пароль не применился — возвращаем в state прежнее значение
+			oldPass, _ := d.GetChange("password")
+			if setErr := d.Set("password", oldPass); setErr != nil {
+				return diag.FromErr(setErr)
+			}
+			return diag.Errorf("can't change password on VM %d: %v (requires qemu-guest-agent running inside the VM)", vmID, err)
 		}
 	}
 	// 5. Owner
@@ -1168,6 +1169,8 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 	d.Set("domain", config.Domain)
 	d.Set("os", config.Os.Id)
 	d.Set("disk_id", config.QemuDisks.Id)
+	d.Set("anti_spoofing", config.AntiSpoofing)
+	d.Set("cpu_mode", config.CpuMode)
 
 	ipconfig, err := vm6api.NewConfigQemuIpsFromApi(vmr, client)
 	if err != nil {

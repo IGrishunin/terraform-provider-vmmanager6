@@ -9,4 +9,4 @@ require (
 	github.com/usaafko/vmmanager6-api-go v0.0.24
 )
 
-replace github.com/usaafko/vmmanager6-api-go => github.com/IGrishunin/vmmanager6-api-go v0.4.1
+replace github.com/usaafko/vmmanager6-api-go => github.com/IGrishunin/vmmanager6-api-go v0.5.4
