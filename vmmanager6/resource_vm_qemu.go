@@ -213,7 +213,6 @@ func resourceVmQemu() *schema.Resource {
 			"vxlan": {
 				Type:        schema.TypeList,
 				Optional:    true,
-				ForceNew:    true,
 				Description: "Use vxlan to create VM in local network without public ips, or mix it with custom_interfaces",
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{
@@ -541,11 +540,28 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 
 			// новый диск
 			if diskId == 0 {
-				params := map[string]interface{}{"size_mib": newM["size_mib"].(int)}
-				// ... name / storage / expand_part / bus ...
-				if _, err := client.CreateVmDisk(vmr, d.Get("node").(int), d.Get("account").(int), params); err != nil {
+				size := newM["size_mib"].(int)
+				if size <= 0 {
+					return diag.Errorf("size_mib must be > 0 for a new disk; to attach an existing one, set disk_id")
+				}
+				params := map[string]interface{}{"size_mib": size}
+				if n := newM["name"].(string); n != "" {
+					params["name"] = n
+				}
+				if s := newM["storage"].(int); s > 0 {
+					params["storage"] = s
+				}
+				if p := newM["expand_part"].(string); p != "" {
+					params["expand_part"] = p
+				}
+				if b := newM["bus"].(string); b != "" {
+					params["bus"] = b
+				}
+				newId, err := client.CreateVmDisk(vmr, d.Get("node").(int), d.Get("account").(int), params)
+				if err != nil {
 					return diag.FromErr(err)
 				}
+				newM["disk_id"] = newId
 				diskRecreated = true
 				continue
 			}
@@ -838,34 +854,106 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 		_, newRaw := d.GetChange("vxlan")
 		newList := newRaw.([]interface{})
 
+		netsCache := map[int]map[int]string{}
+		for _, raw := range newList {
+			m := raw.(map[string]interface{})
+			vxID := m["id"].(int)
+			ipnet := m["ipnet"].(int)
+			nets, ok := netsCache[vxID]
+			if !ok {
+				var err error
+				nets, err = client.GetVxlanIpnets(vxID)
+				if err != nil {
+					return diag.FromErr(err)
+				}
+				netsCache[vxID] = nets
+			}
+			if _, ok := nets[ipnet]; !ok {
+				return diag.Errorf("ipnet %d does not belong to vxlan %d", ipnet, vxID)
+			}
+		}
+
 		ifaces, err := client.GetVmIfaces(vmr)
 		if err != nil {
 			return diag.FromErr(err)
 		}
-		cur := map[int]vm6api.HostIface{}
+		ipsInfo, err := client.GetVmIpsInfo(vmr)
+		if err != nil {
+			return diag.FromErr(err)
+		}
+
+		// один интерфейс на VXLAN
+		ifaceByVxlan := map[int]vm6api.HostIface{}
 		for _, ri := range ifaces {
 			if ri.NetworkType == "vxlan" {
-				cur[ri.Vxlan] = ri
+				ifaceByVxlan[ri.Vxlan] = ri
 			}
 		}
+
+		// ipnet -> vxlan (по данным самих VXLAN)
+		vxlanByIpnet := map[int]int{}
+		for vxID := range ifaceByVxlan {
+			nets, err := client.GetVxlanIpnets(vxID)
+			if err != nil {
+				return diag.FromErr(err)
+			}
+			for ipnet := range nets {
+				vxlanByIpnet[ipnet] = vxID
+			}
+		}
+
+		// id записей IP по подсетям — без сравнения адресов
+		idsByIpnet := map[int][]int{}
+		for _, raw := range ipsInfo {
+			mm, ok := raw.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			nid, _ := mm["network"].(float64)
+			id, _ := mm["id"].(float64)
+			idsByIpnet[int(nid)] = append(idsByIpnet[int(nid)], int(id))
+		}
+
+		haveByKey := map[vxlanKey]int{}
+		for ipnet, ids := range idsByIpnet {
+			if vxID, ok := vxlanByIpnet[ipnet]; ok {
+				haveByKey[vxlanKey{vxID, ipnet}] = len(ids)
+			}
+		}
+
+		desiredKeys := map[vxlanKey]bool{}
+		desiredVxlan := map[int]bool{}
 
 		for _, raw := range newList {
 			m := raw.(map[string]interface{})
 			vxID := m["id"].(int)
 			ipnet := m["ipnet"].(int)
 			want := m["ipv4_number"].(int)
+			key := vxlanKey{vxID, ipnet}
+			desiredKeys[key] = true
+			desiredVxlan[vxID] = true
 
-			ri, ok := cur[vxID]
-			if !ok {
-				return diag.Errorf("vxlan %d is not attached to VM %d", vxID, vmID)
-			}
-			have := len(ri.Ip)
+			have := haveByKey[key]
 			if want == have {
 				continue
 			}
 
+			if _, exists := ifaceByVxlan[vxID]; !exists {
+				newId, err := client.CreateVmIface(vmr, map[string]interface{}{
+					"vxlan": map[string]interface{}{
+						"id": vxID, "ipnet": ipnet, "ipv4_number": want,
+					},
+				})
+				if err != nil {
+					return diag.FromErr(err)
+				}
+				ifaceByVxlan[vxID] = vm6api.HostIface{Id: newId, Vxlan: vxID}
+				vxlanByIpnet[ipnet] = vxID
+				haveByKey[key] = want
+				continue
+			}
+
 			if want > have {
-				// добрать адреса
 				if err := client.AddVmIp(vmr, map[string]interface{}{
 					"vxlan": []map[string]interface{}{
 						{"id": vxID, "ipnet": ipnet, "ipv4_number": want - have},
@@ -874,31 +962,51 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 					return diag.FromErr(err)
 				}
 			} else {
-				// удалить лишние
-				ips, err := client.GetVmIpsInfo(vmr)
-				if err != nil {
-					return diag.FromErr(err)
-				}
-				idByAddr := map[string]int{}
-				for _, raw := range ips {
-					mm, ok := raw.(map[string]interface{})
-					if !ok {
-						continue
-					}
-					addr, _ := mm["ip_addr"].(string)
-					id, _ := mm["id"].(float64)
-					if addr != "" {
-						idByAddr[addr] = int(id)
-					}
-				}
-				for _, addr := range ri.Ip[want:] {
-					if id, ok := idByAddr[addr]; ok {
+				ids := idsByIpnet[ipnet]
+				if want < len(ids) {
+					for _, id := range ids[want:] {
 						if err := client.DeleteIp(id); err != nil {
 							return diag.FromErr(err)
 						}
 					}
 				}
 			}
+		}
+
+		// подсети, убранные из конфига — снять адреса, интерфейс оставить
+		for key, cnt := range haveByKey {
+			if desiredKeys[key] || cnt == 0 || !desiredVxlan[key.Vxlan] {
+				continue
+			}
+			for _, id := range idsByIpnet[key.IpNet] {
+				if err := client.DeleteIp(id); err != nil {
+					return diag.FromErr(err)
+				}
+			}
+		}
+
+		// VXLAN, убранные целиком — отключить интерфейс
+		for vxID, ri := range ifaceByVxlan {
+			if !desiredVxlan[vxID] {
+				if err := client.DeleteVmIface(vmr, ri.Id); err != nil {
+					return diag.FromErr(err)
+				}
+			}
+		}
+
+		ipconfig, err := vm6api.NewConfigQemuIpsFromApi(vmr, client)
+		if err != nil {
+			return diag.FromErr(err)
+		}
+		flat := make([]map[string]interface{}, 0, len(ipconfig))
+		for _, ip := range ipconfig {
+			flat = append(flat, map[string]interface{}{
+				"domain": ip.Domain, "family": ip.Family, "id": ip.Id, "netid": ip.NetId,
+				"gateway": ip.Gateway, "addr": ip.Addr, "mask": ip.Mask,
+			})
+		}
+		if err := d.Set("ip_addresses", flat); err != nil {
+			return diag.FromErr(err)
 		}
 	}
 
@@ -1000,6 +1108,11 @@ func resourceVmQemuDelete(d *schema.ResourceData, meta interface{}) error {
 	err = client.DeleteQemuVm(vmr)
 	return err
 
+}
+
+type vxlanKey struct {
+	Vxlan int
+	IpNet int
 }
 
 func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
@@ -1138,6 +1251,52 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 		}
 	}
 	if err := d.Set("custom_interfaces", ci); err != nil {
+		return err
+	}
+	ifaceByVxlan := map[int]vm6api.HostIface{}
+	for _, ri := range ifaces {
+		if ri.NetworkType == "vxlan" {
+			ifaceByVxlan[ri.Vxlan] = ri
+		}
+	}
+
+	vxlanByIpnet := map[int]int{}
+	for vxID := range ifaceByVxlan {
+		nets, err := client.GetVxlanIpnets(vxID)
+		if err != nil {
+			return err
+		}
+		for ipnet := range nets {
+			vxlanByIpnet[ipnet] = vxID
+		}
+	}
+
+	haveByKey := map[vxlanKey]int{}
+	for _, ip := range ipconfig {
+		if vxID, ok := vxlanByIpnet[ip.NetId]; ok {
+			haveByKey[vxlanKey{vxID, ip.NetId}]++
+		}
+	}
+
+	vs := d.Get("vxlan").([]interface{})
+	seen := map[vxlanKey]bool{}
+	cfgVxlan := map[int]bool{}
+	for _, raw := range vs {
+		m := raw.(map[string]interface{})
+		key := vxlanKey{m["id"].(int), m["ipnet"].(int)}
+		seen[key] = true
+		cfgVxlan[m["id"].(int)] = true
+		m["ipv4_number"] = haveByKey[key]
+	}
+	for key, cnt := range haveByKey {
+		if seen[key] || cfgVxlan[key.Vxlan] {
+			continue // эта VXLAN уже описана в конфиге — дубль не создаём
+		}
+		vs = append(vs, map[string]interface{}{
+			"id": key.Vxlan, "ipnet": key.IpNet, "ipv4_number": cnt,
+		})
+	}
+	if err := d.Set("vxlan", vs); err != nil {
 		return err
 	}
 	realDisks, err := client.GetVmDisks(vmr)
