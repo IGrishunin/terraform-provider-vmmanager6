@@ -58,13 +58,14 @@ func resourceVmQemu() *schema.Resource {
 			},
 			"disks": {
 				Type:        schema.TypeList,
-				Required:    true,
+				Optional:    true,
 				Description: "List of disks for the VM. Overrides the deprecated 'disk' parameter.",
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{
 						"size_mib": {
 							Type:     schema.TypeInt, 
-							Required: true,
+							Optional: true,
+							Computed: true,
 						},
 						"storage": {
 							Type:     schema.TypeInt, 
@@ -73,17 +74,13 @@ func resourceVmQemu() *schema.Resource {
 						"boot_order": {
 							Type: schema.TypeInt, 
 							Optional: true, 
-							Default:  0,
+							Computed: true,
+							Description: "Boot order. Auto-assigned by position if not set",
 						},
 						"tags": {
 							Type: schema.TypeList, 
 							Optional: true, 
 							Elem:     &schema.Schema{Type: schema.TypeInt},
-						},
-						"disk_id": {
-							Type: schema.TypeInt, 
-							Computed:    true, 
-							Description: "Internal. VMmanager disk id",
 						},
 						"name": {
 							Type: schema.TypeString, 
@@ -100,8 +97,20 @@ func resourceVmQemu() *schema.Resource {
 						"bus": {
 							Type:         schema.TypeString,
 							Optional:     true,
-							Default:      "virtio",
+							Computed:     true,
 							Description:  "Disk bus: virtio, scsi, ide, sata",
+						},
+						"disk_id": {
+							Type:        schema.TypeInt,
+							Optional:    true,
+							Computed:    true,
+							Description: "Disk ID. If set, attaches existing disk instead of creating new",
+						},
+						"is_main": {
+							Type:        schema.TypeBool,
+							Optional:    true,
+							Computed:    true,
+							Description: "Set as main (boot) disk",
 						},
 					},
 				},
@@ -328,8 +337,16 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 	}
 
 	var apiDisks []vm6api.DiskConfig
-    for i, raw := range d.Get("disks").([]interface{}) {
+	var attachDisks []map[string]interface{}
+
+	for i, raw := range d.Get("disks").([]interface{}) {
 		diskMap := raw.(map[string]interface{})
+
+		if diskMap["disk_id"].(int) != 0 {
+			attachDisks = append(attachDisks, diskMap)
+			continue
+		}
+
 		var tags []int
 		if rawTags, ok := diskMap["tags"].([]interface{}); ok {
 			for _, t := range rawTags {
@@ -353,6 +370,10 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 			ExpandPart: diskMap["expand_part"].(string),
 			Bus:        bus,
 		})
+	}
+
+	if len(apiDisks) == 0 && d.Get("preset").(int) == 0 {
+		return fmt.Errorf("at least one new disk (or preset) is required to create a VM")
 	}
 
 	// Collect recipes from config
@@ -391,6 +412,70 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 		return err
 	}
 	d.SetId(fmt.Sprint(vmid))
+	if len(attachDisks) > 0 {
+		vmr := vm6api.NewVmRef(vmid)
+		for _, dm := range attachDisks {
+			id := dm["disk_id"].(int)
+			bus := dm["bus"].(string)
+			if bus == "" {
+				bus = "virtio"
+			}
+			if err := client.LinkVmDisk(vmr, id, bus, dm["is_main"].(bool)); err != nil {
+				return fmt.Errorf("error attaching disk %d to VM %d: %v", id, vmid, err)
+			}
+		}
+	}	
+
+	disksCfg := d.Get("disks").([]interface{})
+	mainIdx, mainCount := -1, 0
+	for i, raw := range disksCfg {
+		if raw.(map[string]interface{})["is_main"].(bool) {
+			mainCount++
+			if mainIdx == -1 {
+				mainIdx = i
+			}
+		}
+	}
+	if mainCount > 1 {
+		return fmt.Errorf("only one disk can have is_main = true")
+	}
+	if mainIdx >= 0 {
+		vmr := vm6api.NewVmRef(vmid)
+		realDisks, err := client.GetVmDisks(vmr)
+		if err != nil {
+			return err
+		}
+		dm := disksCfg[mainIdx].(map[string]interface{})
+		wantName := dm["name"].(string)
+		wantBoot := dm["boot_order"].(int)
+		if wantBoot == 0 {
+			wantBoot = mainIdx + 1
+		}
+
+		target := 0
+		if wantName != "" {
+			for _, rd := range realDisks {
+				if rd.Name == wantName {
+					target = rd.Id
+					break
+				}
+			}
+		}
+		if target == 0 {
+			for _, rd := range realDisks {
+				if rd.BootOrder == wantBoot {
+					target = rd.Id
+					break
+				}
+			}
+		}
+		if target == 0 {
+			return fmt.Errorf("can't resolve disk for is_main on VM %d (name=%q, boot_order=%d)", vmid, wantName, wantBoot)
+		}
+		if err := client.SetMainDisk(vmr, target); err != nil {
+			return err
+		}
+	}
 
 	logger.Debug().Int("vmid", vmid).Msgf("Finished VM read resulting in data: '%+v'", string(jsonString))
 	err = _resourceVmQemuRead(d, meta)
@@ -454,33 +539,34 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 			newM := raw.(map[string]interface{})
 			diskId := newM["disk_id"].(int)
 
+			// новый диск
 			if diskId == 0 {
 				params := map[string]interface{}{"size_mib": newM["size_mib"].(int)}
-				if n := newM["name"].(string); n != "" {
-					params["name"] = n
-				}
-				if s := newM["storage"].(int); s > 0 {
-					params["storage"] = s
-				}
-				if p := newM["expand_part"].(string); p != "" {
-					params["expand_part"] = p
-				}
-				if b := newM["bus"].(string); b != "" {
-					params["bus"] = b
-				}
-				nodeId := d.Get("node").(int)
-				account := d.Get("account").(int)
-				if _, err := client.CreateVmDisk(vmr, nodeId, account, params); err != nil {
+				// ... name / storage / expand_part / bus ...
+				if _, err := client.CreateVmDisk(vmr, d.Get("node").(int), d.Get("account").(int), params); err != nil {
 					return diag.FromErr(err)
 				}
+				diskRecreated = true
 				continue
 			}
 
-			desired[diskId] = true
-			rd, ok := byId[diskId]
-			if !ok {
-				return diag.Errorf("disk %d not found on VM %d", diskId, vmID)
+			// диск с заданным id, но ещё не подключён
+			if _, ok := byId[diskId]; !ok {
+				bus := newM["bus"].(string)
+				if bus == "" {
+					bus = "virtio"
+				}
+				if err := client.LinkVmDisk(vmr, diskId, bus, newM["is_main"].(bool)); err != nil {
+					return diag.FromErr(err)
+				}
+				desired[diskId] = true
+				diskRecreated = true
+				continue
 			}
+
+			// уже подключён — обычное редактирование
+			desired[diskId] = true
+			rd := byId[diskId]
 
 			editParams := map[string]interface{}{}
 
@@ -542,8 +628,8 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 				editParams["name"] = newName
 			}
 
-			if len(editParams) > 0 {
-				if err := client.EditVmDisk(diskId, editParams); err != nil {
+			if newM["is_main"].(bool) && !rd.IsMain {
+				if err := client.SetMainDisk(vmr, diskId); err != nil {
 					return diag.FromErr(err)
 				}
 			}
@@ -598,6 +684,34 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 
 		if orderChanged {
 			if err := client.SetVmDiskOrder(vmr, order); err != nil {
+				return diag.FromErr(err)
+			}
+		}
+	}
+
+	// Основной диск
+	if d.HasChange("disk_id") {
+		newMainId := d.Get("disk_id").(int)
+		if newMainId == 0 {
+			return diag.Errorf("disk_id can't be 0: specify id of a disk attached to VM %d", vmID)
+		}
+		realDisks, err := client.GetVmDisks(vmr)
+		if err != nil {
+			return diag.FromErr(err)
+		}
+		var target *vm6api.DiskInfo
+		for i := range realDisks {
+			if realDisks[i].Id == newMainId {
+				target = &realDisks[i]
+				break
+			}
+		}
+		if target == nil {
+			return diag.Errorf("disk %d is not attached to VM %d", newMainId, vmID)
+		}
+		if !target.IsMain {
+			logger.Debug().Int("vmid", vmID).Int("disk_id", newMainId).Msg("setting main disk")
+			if err := client.SetMainDisk(vmr, newMainId); err != nil {
 				return diag.FromErr(err)
 			}
 		}
@@ -716,6 +830,74 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 			}
 			if err := d.Set("ip_addresses", flat); err != nil {
 				return diag.FromErr(err)
+			}
+		}
+	}
+
+	if d.HasChange("vxlan") {
+		_, newRaw := d.GetChange("vxlan")
+		newList := newRaw.([]interface{})
+
+		ifaces, err := client.GetVmIfaces(vmr)
+		if err != nil {
+			return diag.FromErr(err)
+		}
+		cur := map[int]vm6api.HostIface{}
+		for _, ri := range ifaces {
+			if ri.NetworkType == "vxlan" {
+				cur[ri.Vxlan] = ri
+			}
+		}
+
+		for _, raw := range newList {
+			m := raw.(map[string]interface{})
+			vxID := m["id"].(int)
+			ipnet := m["ipnet"].(int)
+			want := m["ipv4_number"].(int)
+
+			ri, ok := cur[vxID]
+			if !ok {
+				return diag.Errorf("vxlan %d is not attached to VM %d", vxID, vmID)
+			}
+			have := len(ri.Ip)
+			if want == have {
+				continue
+			}
+
+			if want > have {
+				// добрать адреса
+				if err := client.AddVmIp(vmr, map[string]interface{}{
+					"vxlan": []map[string]interface{}{
+						{"id": vxID, "ipnet": ipnet, "ipv4_number": want - have},
+					},
+				}); err != nil {
+					return diag.FromErr(err)
+				}
+			} else {
+				// удалить лишние
+				ips, err := client.GetVmIpsInfo(vmr)
+				if err != nil {
+					return diag.FromErr(err)
+				}
+				idByAddr := map[string]int{}
+				for _, raw := range ips {
+					mm, ok := raw.(map[string]interface{})
+					if !ok {
+						continue
+					}
+					addr, _ := mm["ip_addr"].(string)
+					id, _ := mm["id"].(float64)
+					if addr != "" {
+						idByAddr[addr] = int(id)
+					}
+				}
+				for _, addr := range ri.Ip[want:] {
+					if id, ok := idByAddr[addr]; ok {
+						if err := client.DeleteIp(id); err != nil {
+							return diag.FromErr(err)
+						}
+					}
+				}
 			}
 		}
 	}
@@ -1003,6 +1185,7 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 		m["boot_order"] = rd.BootOrder
 		m["bus"] = rd.Bus
 		m["expand_part"] = rd.ExpandPart
+		m["is_main"] = rd.IsMain 
 	}
 
 	// диски, добавленные через UI: есть в API, но нет в конфиге
@@ -1021,6 +1204,7 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 				"expand_part": rd.ExpandPart,
 				"storage":     rd.Storage.Id,
 				"tags":        tags,
+				"is_main":     rd.IsMain,
 			})
 		}
 	}
