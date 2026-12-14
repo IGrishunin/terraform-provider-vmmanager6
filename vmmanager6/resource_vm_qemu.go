@@ -47,19 +47,31 @@ func resourceVmQemu() *schema.Resource {
 			"cores": {
 				Type:        schema.TypeInt,
 				Optional:    true,
-				Default:     1,
+				Computed: true,
+				//Default:     1,
+				DiffSuppressFunc: func(k, old, new string, d *schema.ResourceData) bool {
+					return d.Get("preset").(int) > 0
+				},
 				Description: "Number of vCPU's for VM",
 			},
 			"memory": {
 				Type:        schema.TypeInt,
 				Optional:    true,
-				Default:     512,
+				Computed: true,
+				//Default:     512,
+				DiffSuppressFunc: func(k, old, new string, d *schema.ResourceData) bool {
+					return d.Get("preset").(int) > 0
+				},
 				Description: "RAM Size of VM in Megabytes",
 			},
 			"disks": {
 				Type:        schema.TypeList,
 				Optional:    true,
 				Description: "List of disks for the VM. Overrides the deprecated 'disk' parameter.",
+				Computed: true,
+				DiffSuppressFunc: func(k, old, new string, d *schema.ResourceData) bool {
+					return d.Get("preset").(int) > 0
+				},
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{
 						"size_mib": {
@@ -118,6 +130,7 @@ func resourceVmQemu() *schema.Resource {
 			"preset": {
 				Type:        schema.TypeInt,
 				Optional:    true,
+				ForceNew: true,
 				Default:     0,
 				Description: "id of VM preset. Preset will overwrite your cpu/mem/disk settings",
 			},
@@ -144,7 +157,7 @@ func resourceVmQemu() *schema.Resource {
 			"account": {
 				Type:        schema.TypeInt,
 				Optional:    true,
-				Default:     3,
+				Default:     100000,
 				Description: "VMmanager user id",
 			},
 			"domain": {
@@ -169,13 +182,16 @@ func resourceVmQemu() *schema.Resource {
 			"cpu_mode": {
 				Type:        schema.TypeString,
 				Optional:    true,
-				Description: "Cpu mode. Can be default, host-model, host-passthrough",
-				Default:     "default",
+				Computed:    true,
+				Description: "Cpu mode. Can be default, host-model, host-passthrough. Managed by preset when preset is set",
 				ValidateFunc: validation.StringInSlice([]string{
 					"default",
 					"host-model",
 					"host-passthrough",
 				}, false),
+				DiffSuppressFunc: func(k, old, new string, d *schema.ResourceData) bool {
+					return d.Get("preset").(int) > 0
+				},
 			},
 			"anti_spoofing": {
 				Type:        schema.TypeBool,
@@ -200,13 +216,15 @@ func resourceVmQemu() *schema.Resource {
 			"custom_interfaces": {
 				Type:     schema.TypeList,
 				Optional: true,
+				Computed: true,
+				Description: "Additional network interfaces. When not set, the platform-created interface is kept as-is",
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{
-						"bridge": { Type: schema.TypeString, Optional: true, Default: "vmbr0" },
-						"ip_name":  { Type: schema.TypeString, Optional: true },
-						"ippool":   { Type: schema.TypeInt,    Optional: true },
-						"ip_count": { Type: schema.TypeInt,    Optional: true, Default: 1 },
-						"iface_id": { Type: schema.TypeInt,    Computed: true, Description: "Internal. VMmanager iface id" },
+						"bridge":   {Type: schema.TypeString, Optional: true, Default: "vmbr0"},
+						"ip_name":  {Type: schema.TypeString, Optional: true},
+						"ippool":   {Type: schema.TypeInt, Optional: true},
+						"ip_count": {Type: schema.TypeInt, Optional: true, Default: 1},
+						"iface_id": {Type: schema.TypeInt, Computed: true, Description: "Internal. VMmanager iface id"},
 					},
 				},
 			},
@@ -338,37 +356,40 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 	var apiDisks []vm6api.DiskConfig
 	var attachDisks []map[string]interface{}
 
-	for i, raw := range d.Get("disks").([]interface{}) {
-		diskMap := raw.(map[string]interface{})
+	preset := d.Get("preset").(int)
+	if preset == 0 {
+		for i, raw := range d.Get("disks").([]interface{}) {
+			diskMap := raw.(map[string]interface{})
 
-		if diskMap["disk_id"].(int) != 0 {
-			attachDisks = append(attachDisks, diskMap)
-			continue
-		}
-
-		var tags []int
-		if rawTags, ok := diskMap["tags"].([]interface{}); ok {
-			for _, t := range rawTags {
-				tags = append(tags, t.(int))
+			if diskMap["disk_id"].(int) != 0 {
+				attachDisks = append(attachDisks, diskMap)
+				continue
 			}
+
+			var tags []int
+			if rawTags, ok := diskMap["tags"].([]interface{}); ok {
+				for _, t := range rawTags {
+					tags = append(tags, t.(int))
+				}
+			}
+			bootOrder := diskMap["boot_order"].(int)
+			if bootOrder == 0 {
+				bootOrder = i + 1
+			}
+			bus := diskMap["bus"].(string)
+			if bus == "virtio" {
+				bus = ""
+			}
+			apiDisks = append(apiDisks, vm6api.DiskConfig{
+				SizeMib:    diskMap["size_mib"].(int),
+				Storage:    diskMap["storage"].(int),
+				BootOrder:  bootOrder,
+				Tags:       tags,
+				Name:       diskMap["name"].(string),
+				ExpandPart: diskMap["expand_part"].(string),
+				Bus:        bus,
+			})
 		}
-		bootOrder := diskMap["boot_order"].(int)
-		if bootOrder == 0 {
-			bootOrder = i + 1
-		}
-		bus := diskMap["bus"].(string)
-		if bus == "virtio" {
-			bus = ""
-		}
-		apiDisks = append(apiDisks, vm6api.DiskConfig{
-			SizeMib:    diskMap["size_mib"].(int),
-			Storage:    diskMap["storage"].(int),
-			BootOrder:  bootOrder,
-			Tags:       tags,
-			Name:       diskMap["name"].(string),
-			ExpandPart: diskMap["expand_part"].(string),
-			Bus:        bus,
-		})
 	}
 
 	if len(apiDisks) == 0 && d.Get("preset").(int) == 0 {
@@ -385,11 +406,26 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 		return err
 	}
 
+	cores := d.Get("cores").(int)
+	memory := d.Get("memory").(int)
+	cpuMode := d.Get("cpu_mode").(string)
+	if preset == 0 {
+		if cores == 0 {
+			cores = 1
+		}
+		if memory == 0 {
+			memory = 512
+		}
+		if cpuMode == "" {
+			cpuMode = "default"
+		}
+	}
+
 	config := vm6api.ConfigNewQemu{
 		Name:             d.Get("name").(string),
 		Description:      d.Get("desc").(string),
-		Memory:           d.Get("memory").(int),
-		QemuCores:        d.Get("cores").(int),
+		Memory:           memory,
+		QemuCores:        cores,
 		Disks:            apiDisks,
 		Cluster:          d.Get("cluster").(int),
 		Node:             d.Get("node").(int),
@@ -399,7 +435,8 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 		IPv4:             d.Get("ipv4_number").(int),
 		Os:               d.Get("os").(int),
 		Anti_spoofing:    d.Get("anti_spoofing").(bool),
-		CpuMode:          d.Get("cpu_mode").(string),
+		//CpuMode:          d.Get("cpu_mode").(string),
+		CpuMode:          cpuMode,
 		Preset:           d.Get("preset").(int),
 		IPv4Pools:        ipv4_pools_int,
 		Recipes:          recipes_api,
