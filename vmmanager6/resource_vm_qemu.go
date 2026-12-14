@@ -82,6 +82,7 @@ func resourceVmQemu() *schema.Resource {
 						"storage": {
 							Type:     schema.TypeInt, 
 							Optional: true,
+							Computed: true,
 						},
 						"boot_order": {
 							Type: schema.TypeInt, 
@@ -131,7 +132,7 @@ func resourceVmQemu() *schema.Resource {
 				Type:        schema.TypeInt,
 				Optional:    true,
 				ForceNew: true,
-				Default:     0,
+				Computed: true,
 				Description: "id of VM preset. Preset will overwrite your cpu/mem/disk settings",
 			},
 			"disk_id": {

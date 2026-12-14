@@ -1,0 +1,6 @@
+provider_name: vmmanager6
+rendered_provider_name: VMmanager 6
+
+providers:
+  vmmanager6:
+    description: "Terraform provider for ISPsystem VMmanager 6"

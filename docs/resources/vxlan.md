@@ -24,11 +24,11 @@ description: |-
 ### Optional
 
 - `comment` (String) VxLAN Description
-- `id` (String) The ID of this resource.
 - `ipnets` (Block List) List of networks, that need to be added to VxLAN (see [below for nested schema](#nestedblock--ipnets))
 
 ### Read-Only
 
+- `id` (String) The ID of this resource.
 - `ippool` (Number) id of Ip pool, can be used for vm creation
 
 <a id="nestedblock--ipnets"></a>
@@ -42,5 +42,3 @@ Required:
 Read-Only:
 
 - `id` (Number) Id of network inside VxLAN
-
-

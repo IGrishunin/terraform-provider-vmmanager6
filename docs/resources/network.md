@@ -23,6 +23,7 @@ description: |-
 ### Optional
 
 - `desc` (String) Network Description
+
+### Read-Only
+
 - `id` (String) The ID of this resource.
-
-

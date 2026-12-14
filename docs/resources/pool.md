@@ -24,6 +24,7 @@ description: |-
 
 - `cluster` (Number) id of Cluster where need to enable pool
 - `desc` (String) Pool Description
+
+### Read-Only
+
 - `id` (String) The ID of this resource.
-
-
