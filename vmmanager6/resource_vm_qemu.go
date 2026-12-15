@@ -141,8 +141,7 @@ func resourceVmQemu() *schema.Resource {
 				Type:        schema.TypeBool,
 				Optional:    true,
 				Default:     false,
-				ForceNew:    true,
-				Description: "VM boot mode. false (default) - Legacy BIOS, true - UEFI. Changing this value forces a new VM",
+				Description: "VM boot mode. false (default) - Legacy BIOS, true - UEFI",
 			},
 			"disk_id": {
 				Type:        schema.TypeInt,
@@ -1214,11 +1213,12 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 		}
 	}
 
-	if d.HasChanges("cores", "memory", "cpu_mode", "anti_spoofing") {
+	if d.HasChanges("cores", "memory", "cpu_mode", "anti_spoofing", "efi_boot") {
 		config := vm6api.ResourcesQemu{
 			Cores:        d.Get("cores").(int),
 			Memory:       d.Get("memory").(int),
 			CpuMode:      d.Get("cpu_mode").(string),
+			EfiBoot:      d.Get("efi_boot").(bool),
 			AntiSpoofing: d.Get("anti_spoofing").(bool),
 		}
 		logger.Debug().Int("vmid", vmID).Msgf("Updating VM resources: %+v", config)

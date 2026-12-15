@@ -1,6 +1,6 @@
 ## 2026-12-15
 
-* Add `efi_boot` attribute to `vmmanager6_vm_qemu`: select UEFI or Legacy BIOS boot mode at VM creation (changing it forces a new VM)
+* Add `efi_boot` attribute to `vmmanager6_vm_qemu`: select UEFI or Legacy BIOS boot mode; the mode can also be changed on an existing VM (via host resource edit)
 
 ## 2026-12-14
 
