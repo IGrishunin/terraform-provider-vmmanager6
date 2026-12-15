@@ -966,20 +966,23 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 			// Изменение пула
 			if newM["ippool"].(int) != oldM["ippool"].(int) ||
 				newM["ip_count"].(int) != oldM["ip_count"].(int) {
-				// Удалить старые пуловые адреса интерфейса
 				records, err := getVmIpRecords(client, vmr)
 				if err != nil {
 					return diag.FromErr(err)
 				}
+				// Ручные адреса из конфига в API тоже помечены ippool'ом —
+				// исключаем их из удаления.
+				manualNew := extractIpNames(newM["ips"].([]interface{}))
 				for _, rec := range records {
-					if ipRecordIfaceId(rec) == ifaceId && ipRecordPoolId(rec) > 0 {
+					if ipRecordIfaceId(rec) == ifaceId &&
+						ipRecordPoolId(rec) > 0 &&
+						!contains(manualNew, ipRecordAddr(rec)) {
 						if err := client.DeleteIp(ipRecordId(rec)); err != nil {
 							return diag.FromErr(err)
 						}
 					}
 				}
 
-				// Выдать новые из пула
 				if pool := newM["ippool"].(int); pool > 0 {
 					if err := addIfacePoolIps(client, vmr, ifaceId, ri.IsMainNetwork, pool, newM["ip_count"].(int)); err != nil {
 						return diag.FromErr(err)
@@ -1518,15 +1521,40 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 		matched[ri.Id] = true
 		m["iface_id"] = ri.Id
 		m["bridge"] = ri.Bridge
-		if poolId := poolIdByIface[ri.Id]; poolId > 0 {
-			m["ippool"] = poolId
-			m["ip_count"] = poolCntByIface[ri.Id]
-		} else if m["ippool"].(int) > 0 {
-			// пуловые адреса исчезли
-			m["ip_count"] = 0
+
+		// VMmanager помечает ippool'ом ЛЮБОЙ адрес из диапазона пула,
+		// в т.ч. выданный вручную через ip_name. Поэтому "ручность" адреса
+		// определяем по конфигу (список ips), а не по полю ippool из API.
+		wantManual := extractIpNames(m["ips"].([]interface{}))
+		var manualAddrs []string
+		poolCnt, poolId := 0, 0
+		for _, rec := range ipRecords {
+			if ipRecordIfaceId(rec) != ri.Id {
+				continue
+			}
+			addr := ipRecordAddr(rec)
+			p := ipRecordPoolId(rec)
+			if p > 0 && poolId == 0 {
+				poolId = p
+			}
+			switch {
+			case contains(wantManual, addr):
+				manualAddrs = append(manualAddrs, addr) // закреплён вручную
+			case p > 0:
+				poolCnt++ // выдан из пула автоматически
+			case addr != "":
+				manualAddrs = append(manualAddrs, addr) // вне пула (drift/UI)
+			}
 		}
-		ips := make([]interface{}, 0, len(manualByIface[ri.Id]))
-		for _, addr := range manualByIface[ri.Id] {
+
+		if poolCnt > 0 || m["ippool"].(int) > 0 {
+			if poolId > 0 {
+				m["ippool"] = poolId
+			}
+			m["ip_count"] = poolCnt
+		}
+		ips := make([]interface{}, 0, len(manualAddrs))
+		for _, addr := range manualAddrs {
 			ips = append(ips, map[string]interface{}{"ip_name": addr})
 		}
 		m["ips"] = ips
@@ -1793,12 +1821,6 @@ func createCustomIfaceWithIps(client *vm6api.Client, vmr *vm6api.VmRef, m map[st
 	if err != nil {
 		return 0, err
 	}
-	if pool := m["ippool"].(int); pool > 0 {
-		cnt := m["ip_count"].(int)
-		if err := addIfacePoolIps(client, vmr, ifaceId, br.IsMainNetwork, pool, cnt); err != nil {
-			return ifaceId, err
-		}
-	}
 	for _, ipRaw := range m["ips"].([]interface{}) {
 		ip := ipRaw.(map[string]interface{})
 		addr := ip["ip_name"].(string)
@@ -1806,6 +1828,12 @@ func createCustomIfaceWithIps(client *vm6api.Client, vmr *vm6api.VmRef, m map[st
 			continue
 		}
 		if err := addIfaceManualIp(client, vmr, ifaceId, br.IsMainNetwork, addr); err != nil {
+			return ifaceId, err
+		}
+	}
+	if pool := m["ippool"].(int); pool > 0 {
+		cnt := m["ip_count"].(int)
+		if err := addIfacePoolIps(client, vmr, ifaceId, br.IsMainNetwork, pool, cnt); err != nil {
 			return ifaceId, err
 		}
 	}
