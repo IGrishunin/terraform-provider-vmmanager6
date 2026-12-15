@@ -121,6 +121,7 @@ resource "vmmanager6_vm_qemu" "with_preset" {
 - `disk_id` (Number) Internal variable. Main disk ID of VM
 - `disks` (Block List) List of disks for the VM. Overrides the deprecated 'disk' parameter. (see [below for nested schema](#nestedblock--disks))
 - `efi_boot` (Boolean) VM boot mode. false (default) - Legacy BIOS, true - UEFI
+- `gpu_passthrough_count` (Number) Number of GPUs passed through to the VM. 0 (default) - passthrough disabled. Changing this value forces a new VM
 - `ipv4_number` (Number) Number of ipv4 addresses
 - `ipv4_pools` (List of Number) VMmanager ip pools, to use for ip assignment
 - `memory` (Number) RAM Size of VM in Megabytes

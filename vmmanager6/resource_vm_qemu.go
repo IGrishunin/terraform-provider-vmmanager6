@@ -143,6 +143,16 @@ func resourceVmQemu() *schema.Resource {
 				Default:     false,
 				Description: "VM boot mode. false (default) - Legacy BIOS, true - UEFI",
 			},
+			"gpu_passthrough_count": {
+				Type:     schema.TypeInt,
+				Optional: true,
+				Computed: true,
+				ForceNew: true,
+				DiffSuppressFunc: func(k, old, new string, d *schema.ResourceData) bool {
+					return d.Get("preset").(int) > 0
+				},
+				Description: "Number of GPUs passed through to the VM. 0 (default) - passthrough disabled. Changing this value forces a new VM",
+			},
 			"disk_id": {
 				Type:        schema.TypeInt,
 				Optional:    true,
@@ -514,11 +524,12 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 		Os:            d.Get("os").(int),
 		Anti_spoofing: d.Get("anti_spoofing").(bool),
 		//CpuMode:          d.Get("cpu_mode").(string),
-		CpuMode:   cpuMode,
-		Preset:    d.Get("preset").(int),
-		EfiBoot:   d.Get("efi_boot").(bool),
-		IPv4Pools: ipv4_pools_int,
-		Recipes:   recipes_api,
+		CpuMode:             cpuMode,
+		Preset:              d.Get("preset").(int),
+		EfiBoot:             d.Get("efi_boot").(bool),
+		GpuPassthroughCount: d.Get("gpu_passthrough_count").(int),
+		IPv4Pools:           ipv4_pools_int,
+		Recipes:             recipes_api,
 		// Интерфейсы создаются платформой из этого payload;
 		// дополнительные IP выдаются после создания ВМ (см. ниже)
 		CustomInterfaces: apiCi,
@@ -1376,6 +1387,7 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 	d.Set("anti_spoofing", config.AntiSpoofing)
 	d.Set("cpu_mode", config.CpuMode)
 	d.Set("efi_boot", config.EfiBoot)
+	d.Set("gpu_passthrough_count", config.GpuPassthroughCount)
 
 	ipconfig, err := vm6api.NewConfigQemuIpsFromApi(vmr, client)
 	if err != nil {

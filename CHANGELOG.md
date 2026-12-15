@@ -1,6 +1,7 @@
 ## 2026-12-15
 
 * Add `efi_boot` attribute to `vmmanager6_vm_qemu`: select UEFI or Legacy BIOS boot mode; the mode can also be changed on an existing VM (via host resource edit)
+* Add `gpu_passthrough_count` attribute to `vmmanager6_vm_qemu`: pass GPUs through to a VM at creation (changing it forces a new VM)
 
 ## 2026-12-14
 
