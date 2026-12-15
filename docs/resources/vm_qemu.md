@@ -47,7 +47,12 @@ resource "vmmanager6_vm_qemu" "example" {
 
   custom_interfaces {
     bridge  = "vmbr0"
-    ip_name = "192.168.0.1"
+    ips {
+      ip_name = "192.168.0.1"
+    }
+    ips {
+      ip_name = "192.168.0.2"
+    }
   }
   custom_interfaces {
     bridge   = "vmbr1"
@@ -134,12 +139,21 @@ Optional:
 
 - `bridge` (String)
 - `ip_count` (Number)
-- `ip_name` (String)
 - `ippool` (Number)
+- `ips` (Block List) Manual IP addresses (ip_name) issued to this interface. Any number of addresses is allowed (see [below for nested schema](#nestedblock--custom_interfaces--ips))
 
 Read-Only:
 
 - `iface_id` (Number) Internal. VMmanager iface id
+
+
+<a id="nestedblock--custom_interfaces--ips"></a>
+### Nested Schema for `custom_interfaces.ips`
+
+Required:
+
+- `ip_name` (String) IP address to assign to the interface
+
 
 
 <a id="nestedblock--disks"></a>

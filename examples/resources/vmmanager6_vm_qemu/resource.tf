@@ -32,7 +32,12 @@ resource "vmmanager6_vm_qemu" "example" {
 
   custom_interfaces {
     bridge  = "vmbr0"
-    ip_name = "192.168.0.1"
+    ips {
+      ip_name = "192.168.0.1"
+    }
+    ips {
+      ip_name = "192.168.0.2"
+    }
   }
   custom_interfaces {
     bridge   = "vmbr1"

@@ -45,8 +45,8 @@ func resourceVmQemu() *schema.Resource {
 				Description: "The VM description",
 			},
 			"cores": {
-				Type:        schema.TypeInt,
-				Optional:    true,
+				Type:     schema.TypeInt,
+				Optional: true,
 				Computed: true,
 				//Default:     1,
 				DiffSuppressFunc: func(k, old, new string, d *schema.ResourceData) bool {
@@ -55,8 +55,8 @@ func resourceVmQemu() *schema.Resource {
 				Description: "Number of vCPU's for VM",
 			},
 			"memory": {
-				Type:        schema.TypeInt,
-				Optional:    true,
+				Type:     schema.TypeInt,
+				Optional: true,
 				Computed: true,
 				//Default:     512,
 				DiffSuppressFunc: func(k, old, new string, d *schema.ResourceData) bool {
@@ -68,50 +68,50 @@ func resourceVmQemu() *schema.Resource {
 				Type:        schema.TypeList,
 				Optional:    true,
 				Description: "List of disks for the VM. Overrides the deprecated 'disk' parameter.",
-				Computed: true,
+				Computed:    true,
 				DiffSuppressFunc: func(k, old, new string, d *schema.ResourceData) bool {
 					return d.Get("preset").(int) > 0
 				},
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{
 						"size_mib": {
-							Type:     schema.TypeInt, 
+							Type:     schema.TypeInt,
 							Optional: true,
 							Computed: true,
 						},
 						"storage": {
-							Type:     schema.TypeInt, 
+							Type:     schema.TypeInt,
 							Optional: true,
 							Computed: true,
 						},
 						"boot_order": {
-							Type: schema.TypeInt, 
-							Optional: true, 
-							Computed: true,
+							Type:        schema.TypeInt,
+							Optional:    true,
+							Computed:    true,
 							Description: "Boot order. Auto-assigned by position if not set",
 						},
 						"tags": {
-							Type: schema.TypeList, 
-							Optional: true, 
+							Type:     schema.TypeList,
+							Optional: true,
 							Elem:     &schema.Schema{Type: schema.TypeInt},
 						},
 						"name": {
-							Type: schema.TypeString, 
-							Computed:    true, 
-							Optional:    true, 
+							Type:        schema.TypeString,
+							Computed:    true,
+							Optional:    true,
 							Description: "Disk name. Auto-generated if not set.",
 						},
 						"expand_part": {
-							Type:        schema.TypeString,
-							Optional:    true,
+							Type:     schema.TypeString,
+							Optional: true,
 							//Computed:    true,
 							Description: "Partition to expand when resizing",
 						},
 						"bus": {
-							Type:         schema.TypeString,
-							Optional:     true,
-							Computed:     true,
-							Description:  "Disk bus: virtio, scsi, ide, sata",
+							Type:        schema.TypeString,
+							Optional:    true,
+							Computed:    true,
+							Description: "Disk bus: virtio, scsi, ide, sata",
 						},
 						"disk_id": {
 							Type:        schema.TypeInt,
@@ -131,8 +131,8 @@ func resourceVmQemu() *schema.Resource {
 			"preset": {
 				Type:        schema.TypeInt,
 				Optional:    true,
-				ForceNew: true,
-				Computed: true,
+				ForceNew:    true,
+				Computed:    true,
 				Description: "id of VM preset. Preset will overwrite your cpu/mem/disk settings",
 			},
 			"disk_id": {
@@ -151,8 +151,8 @@ func resourceVmQemu() *schema.Resource {
 			"node": {
 				Type:        schema.TypeInt,
 				Optional:    true,
-    			Computed:    true,
-    			ForceNew:    true,
+				Computed:    true,
+				ForceNew:    true,
 				Description: "VMmanager 6 node id",
 			},
 			"account": {
@@ -215,17 +215,27 @@ func resourceVmQemu() *schema.Resource {
 				},
 			},
 			"custom_interfaces": {
-				Type:     schema.TypeList,
-				Optional: true,
-				Computed: true,
+				Type:        schema.TypeList,
+				Optional:    true,
+				Computed:    true,
 				Description: "Additional network interfaces. When not set, the platform-created interface is kept as-is",
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{
 						"bridge":   {Type: schema.TypeString, Optional: true, Default: "vmbr0"},
-						"ip_name":  {Type: schema.TypeString, Optional: true},
 						"ippool":   {Type: schema.TypeInt, Optional: true},
 						"ip_count": {Type: schema.TypeInt, Optional: true, Default: 1},
 						"iface_id": {Type: schema.TypeInt, Computed: true, Description: "Internal. VMmanager iface id"},
+						"ips": {
+							Type:        schema.TypeList,
+							Optional:    true,
+							Computed:    true,
+							Description: "Manual IP addresses (ip_name) issued to this interface. Any number of addresses is allowed",
+							Elem: &schema.Resource{
+								Schema: map[string]*schema.Schema{
+									"ip_name": {Type: schema.TypeString, Required: true, Description: "IP address to assign to the interface"},
+								},
+							},
+						},
 					},
 				},
 			},
@@ -422,26 +432,66 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 		}
 	}
 
+	// Дополнительные интерфейсы. Нативно при создании ВМ задаём:
+	// bridge и либо пул (ippool/ip_count), либо первый ручной адрес (ip_name), либо no_ip.
+	// Остальные ручные адреса выдаём после создания через /host/{id}/ip,
+	// т.к. несколько ip_name на один интерфейс при создании платформа не принимает.
+	ciList := d.Get("custom_interfaces").([]interface{})
+	apiCi := make([]interface{}, 0, len(ciList))
+	type ciPostAdd struct {
+		m     map[string]interface{}
+		addrs []string
+	}
+	var ciPosts []ciPostAdd
+	for _, raw := range ciList {
+		m := raw.(map[string]interface{})
+		entry := map[string]interface{}{"bridge": m["bridge"].(string)}
+		addrs := extractIpNames(m["ips"].([]interface{}))
+		pool := m["ippool"].(int)
+		switch {
+		case pool > 0:
+			cnt := m["ip_count"].(int)
+			if cnt <= 0 {
+				cnt = 1
+			}
+			entry["ippool"] = pool
+			entry["ip_count"] = cnt
+			if len(addrs) > 0 {
+				ciPosts = append(ciPosts, ciPostAdd{m: m, addrs: addrs})
+			}
+		case len(addrs) > 0:
+			entry["ip_name"] = addrs[0]
+			if len(addrs) > 1 {
+				ciPosts = append(ciPosts, ciPostAdd{m: m, addrs: addrs[1:]})
+			}
+		default:
+			entry["no_ip"] = true
+		}
+		apiCi = append(apiCi, entry)
+	}
+
 	config := vm6api.ConfigNewQemu{
-		Name:             d.Get("name").(string),
-		Description:      d.Get("desc").(string),
-		Memory:           memory,
-		QemuCores:        cores,
-		Disks:            apiDisks,
-		Cluster:          d.Get("cluster").(int),
-		Node:             d.Get("node").(int),
-		Account:          d.Get("account").(int),
-		Domain:           d.Get("domain").(string),
-		Password:         d.Get("password").(string),
-		IPv4:             d.Get("ipv4_number").(int),
-		Os:               d.Get("os").(int),
-		Anti_spoofing:    d.Get("anti_spoofing").(bool),
+		Name:          d.Get("name").(string),
+		Description:   d.Get("desc").(string),
+		Memory:        memory,
+		QemuCores:     cores,
+		Disks:         apiDisks,
+		Cluster:       d.Get("cluster").(int),
+		Node:          d.Get("node").(int),
+		Account:       d.Get("account").(int),
+		Domain:        d.Get("domain").(string),
+		Password:      d.Get("password").(string),
+		IPv4:          d.Get("ipv4_number").(int),
+		Os:            d.Get("os").(int),
+		Anti_spoofing: d.Get("anti_spoofing").(bool),
 		//CpuMode:          d.Get("cpu_mode").(string),
-		CpuMode:          cpuMode,
-		Preset:           d.Get("preset").(int),
-		IPv4Pools:        ipv4_pools_int,
-		Recipes:          recipes_api,
-		CustomInterfaces: d.Get("custom_interfaces").([]interface{}),
+		CpuMode:   cpuMode,
+		Preset:    d.Get("preset").(int),
+		IPv4Pools: ipv4_pools_int,
+		Recipes:   recipes_api,
+		// Интерфейсы создаются платформой из этого payload;
+		// дополнительные IP выдаются после создания ВМ (см. ниже)
+		CustomInterfaces: apiCi,
 		Vxlans:           d.Get("vxlan").([]interface{}),
 	}
 	vmid, err := config.CreateVm(client)
@@ -461,7 +511,7 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 				return fmt.Errorf("error attaching disk %d to VM %d: %v", id, vmid, err)
 			}
 		}
-	}	
+	}
 
 	disksCfg := d.Get("disks").([]interface{})
 	mainIdx, mainCount := -1, 0
@@ -514,6 +564,82 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 		}
 	}
 
+	// Донастройка интерфейсов после создания ВМ: выдаём остальные ручные IP
+	vmIfaceRef := vm6api.NewVmRef(vmid)
+	if len(ciPosts) > 0 {
+		realIfaces, err := client.GetVmIfaces(vmIfaceRef)
+		if err != nil {
+			return err
+		}
+		records, err := getVmIpRecords(client, vmIfaceRef)
+		if err != nil {
+			return err
+		}
+		poolByIface := map[int]int{}
+		for _, rec := range records {
+			if id := ipRecordIfaceId(rec); id != 0 {
+				if pool := ipRecordPoolId(rec); pool > 0 {
+					if _, ok := poolByIface[id]; !ok {
+						poolByIface[id] = pool
+					}
+				}
+			}
+		}
+		used := map[int]bool{}
+		for _, post := range ciPosts {
+			addrs := extractIpNames(post.m["ips"].([]interface{}))
+			pool := post.m["ippool"].(int)
+			var target *vm6api.HostIface
+			if pool == 0 && len(addrs) > 0 {
+				// ручной режим: первый адрес уже выдан платформой — находим интерфейс по нему
+				for i := range realIfaces {
+					ri := realIfaces[i]
+					if ri.NetworkType == "vxlan" || used[ri.Id] {
+						continue
+					}
+					if contains(ri.Ip, addrs[0]) {
+						target = &realIfaces[i]
+						break
+					}
+				}
+			} else {
+				// пул: находим первый ещё не занятый интерфейс с адресами из этого пула
+				for i := range realIfaces {
+					ri := realIfaces[i]
+					if ri.NetworkType == "vxlan" || used[ri.Id] {
+						continue
+					}
+					if poolByIface[ri.Id] == pool {
+						target = &realIfaces[i]
+						break
+					}
+				}
+			}
+			if target == nil {
+				return fmt.Errorf("can't find created interface for custom_interfaces entry (bridge %q)", post.m["bridge"].(string))
+			}
+			used[target.Id] = true
+			for _, addr := range post.addrs {
+				if err := addIfaceManualIp(client, vmIfaceRef, target.Id, target.IsMainNetwork, addr); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if len(ciList) > 0 {
+		// PTR-записи для всех адресов ВМ, включая добавленные вручную
+		domain := d.Get("domain").(string)
+		ipconfig, err := vm6api.NewConfigQemuIpsFromApi(vmIfaceRef, client)
+		if err != nil {
+			return err
+		}
+		for _, ip := range ipconfig {
+			if err := client.UpdatePtr(ip.Id, domain); err != nil {
+				return err
+			}
+		}
+	}
+
 	logger.Debug().Int("vmid", vmid).Msgf("Finished VM read resulting in data: '%+v'", string(jsonString))
 	err = _resourceVmQemuRead(d, meta)
 	if err != nil {
@@ -527,7 +653,7 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
 	pconf := meta.(*providerConfiguration)
 	lock := pmParallelBegin(pconf)
-	defer lock.unlock() 
+	defer lock.unlock()
 	logger, _ := CreateSubLogger("resource_vm_update")
 
 	client := pconf.Client
@@ -551,7 +677,7 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 		if err != nil {
 			return diag.FromErr(err)
 		}
-				byId := map[int]vm6api.DiskInfo{}
+		byId := map[int]vm6api.DiskInfo{}
 		for _, rd := range realDisks {
 			byId[rd.Id] = rd
 		}
@@ -697,7 +823,7 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 
 		for id := range byId {
 			if !desired[id] {
-				if err := client.DeleteVmDisk(vmr, id); err != nil {   // было client.DeleteVmDisk(id)
+				if err := client.DeleteVmDisk(vmr, id); err != nil { // было client.DeleteVmDisk(id)
 					return diag.FromErr(err)
 				}
 			}
@@ -785,6 +911,8 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 				byId[ri.Id] = ri
 			}
 		}
+
+		// Мапа старых интерфейсов по iface_id
 		oldById := map[int]map[string]interface{}{}
 		for _, raw := range oldList {
 			m := raw.(map[string]interface{})
@@ -800,44 +928,31 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 			newM := raw.(map[string]interface{})
 			ifaceId := newM["iface_id"].(int)
 
+			// Новый интерфейс
 			if ifaceId == 0 {
-				br, err := client.GetNodeBridge(vmr, newM["bridge"].(string))
+				newId, err := createCustomIfaceWithIps(client, vmr, newM)
 				if err != nil {
 					return diag.FromErr(err)
 				}
-				params := map[string]interface{}{
-					"bridge_id":       br.Id,
-					"is_main_network": br.IsMainNetwork,
-				}
-				ipName := newM["ip_name"].(string)
-				if ipName != "" {
-					params["ip_name"] = ipName // ручной режим при создании работает
-				} else {
-					params["no_ip"] = true
-				}
-				newId, err := client.CreateVmIface(vmr, params)
-				if err != nil {
-					return diag.FromErr(err)
-				}
-				if ipName == "" {
-					ri := vm6api.HostIface{Id: newId, IsMainNetwork: br.IsMainNetwork}
-					if err := updateIfaceIp(client, vmr, newId, ri, newM); err != nil {
-						return diag.FromErr(err)
-					}
-				}
+				newM["iface_id"] = newId
+
 				ipChangedAny = true
 				continue
 			}
 
+			// Существующий интерфейс
 			desired[ifaceId] = true
 			ri, ok := byId[ifaceId]
 			if !ok {
 				return diag.Errorf("iface %d not found on VM %d", ifaceId, vmID)
 			}
+
 			oldM := oldById[ifaceId]
 			if oldM == nil {
 				continue
 			}
+
+			// Изменение бриджа
 			if newM["bridge"].(string) != oldM["bridge"].(string) {
 				bridgeId, err := client.BridgeIdByName(vmr, newM["bridge"].(string))
 				if err != nil {
@@ -847,18 +962,78 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 					return diag.FromErr(err)
 				}
 			}
-			if newM["ip_name"].(string) != oldM["ip_name"].(string) ||
-				newM["ippool"].(int) != oldM["ippool"].(int) ||
+
+			// Изменение пула
+			if newM["ippool"].(int) != oldM["ippool"].(int) ||
 				newM["ip_count"].(int) != oldM["ip_count"].(int) {
-				if err := updateIfaceIp(client, vmr, ifaceId, ri, newM); err != nil {
+				// Удалить старые пуловые адреса интерфейса
+				records, err := getVmIpRecords(client, vmr)
+				if err != nil {
 					return diag.FromErr(err)
+				}
+				for _, rec := range records {
+					if ipRecordIfaceId(rec) == ifaceId && ipRecordPoolId(rec) > 0 {
+						if err := client.DeleteIp(ipRecordId(rec)); err != nil {
+							return diag.FromErr(err)
+						}
+					}
+				}
+
+				// Выдать новые из пула
+				if pool := newM["ippool"].(int); pool > 0 {
+					if err := addIfacePoolIps(client, vmr, ifaceId, ri.IsMainNetwork, pool, newM["ip_count"].(int)); err != nil {
+						return diag.FromErr(err)
+					}
 				}
 				ipChangedAny = true
 			}
+
+			// Изменение ручных IP (список ips)
+			oldIps := extractIpNames(oldM["ips"].([]interface{}))
+			newIps := extractIpNames(newM["ips"].([]interface{}))
+
+			// Добавить новые
+			for _, ip := range newIps {
+				if !contains(oldIps, ip) {
+					if err := addIfaceManualIp(client, vmr, ifaceId, ri.IsMainNetwork, ip); err != nil {
+						return diag.FromErr(err)
+					}
+					ipChangedAny = true
+				}
+			}
+
+			// Удалить снятые с конфигурации адреса
+			for _, ip := range oldIps {
+				if contains(newIps, ip) {
+					continue
+				}
+				// Найти id этой IP-записи
+				records, err := getVmIpRecords(client, vmr)
+				if err != nil {
+					return diag.FromErr(err)
+				}
+				for _, rec := range records {
+					if ipRecordIfaceId(rec) == ifaceId && ipRecordAddr(rec) == ip {
+						if err := client.DeleteIp(ipRecordId(rec)); err != nil {
+							return diag.FromErr(err)
+						}
+						ipChangedAny = true
+						break
+					}
+				}
+			}
 		}
 
+		// Удалить интерфейсы, которых нет в новом конфиге
 		for id := range byId {
 			if !desired[id] {
+				// интерфейс по умолчанию, созданный платформой и не описанный
+				// в custom_interfaces, не управляется terraform — не трогаем
+				if ri, ok := byId[id]; ok && ri.IsMainNetwork {
+					if _, managed := oldById[id]; !managed {
+						continue
+					}
+				}
 				if err := client.DeleteVmIface(vmr, id); err != nil {
 					return diag.FromErr(err)
 				}
@@ -866,6 +1041,12 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 			}
 		}
 
+		// Сохранить iface_id созданных интерфейсов в state
+		if err := d.Set("custom_interfaces", newList); err != nil {
+			return diag.FromErr(err)
+		}
+
+		// Обновить PTR и ip_addresses
 		if ipChangedAny {
 			ipconfig, err := vm6api.NewConfigQemuIpsFromApi(vmr, client)
 			if err != nil {
@@ -1244,57 +1425,138 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 	for _, ri := range real {
 		realById[ri.Id] = ri
 	}
+	// Классификация IP-записей по интерфейсам: ручные адреса и адреса из пулов
+	ipRecords, err := getVmIpRecords(client, vmr)
+	if err != nil {
+		return err
+	}
+	manualByIface := map[int][]string{}
+	poolIdByIface := map[int]int{}
+	poolCntByIface := map[int]int{}
+	for _, rec := range ipRecords {
+		recIfaceId := ipRecordIfaceId(rec)
+		if recIfaceId == 0 {
+			continue
+		}
+		if pool := ipRecordPoolId(rec); pool > 0 {
+			poolCntByIface[recIfaceId]++
+			if _, ok := poolIdByIface[recIfaceId]; !ok {
+				poolIdByIface[recIfaceId] = pool
+			}
+		} else if addr := ipRecordAddr(rec); addr != "" {
+			manualByIface[recIfaceId] = append(manualByIface[recIfaceId], addr)
+		}
+	}
+
 	matched := map[int]bool{}
 
 	ci := d.Get("custom_interfaces").([]interface{})
-	for idx, raw := range ci {
+	hadEntries := len(ci) > 0
+	for _, raw := range ci {
 		m := raw.(map[string]interface{})
-		id := m["iface_id"].(int)
 
 		var ri vm6api.HostIface
 		found := false
-		if id != 0 {
+		if id := m["iface_id"].(int); id != 0 {
 			ri, found = realById[id] // матч по сохранённому id
-		} else if idx < len(real) {
-			ri = real[idx] // fallback для импорта / первого read
-			found = true
+		}
+		if !found {
+			// матч по совпадению списка ручных адресов
+			wantAddrs := extractIpNames(m["ips"].([]interface{}))
+			if len(wantAddrs) > 0 {
+				for _, cand := range real {
+					if matched[cand.Id] {
+						continue
+					}
+					if equalStrings(manualByIface[cand.Id], wantAddrs) {
+						ri, found = cand, true
+						break
+					}
+				}
+			}
+		}
+		if !found {
+			// матч по пулу
+			if pool := m["ippool"].(int); pool > 0 {
+				for _, cand := range real {
+					if matched[cand.Id] {
+						continue
+					}
+					if poolIdByIface[cand.Id] == pool {
+						ri, found = cand, true
+						break
+					}
+				}
+			}
+		}
+		if !found {
+			// матч по имени бриджа
+			for _, cand := range real {
+				if !matched[cand.Id] && cand.Bridge == m["bridge"].(string) {
+					ri, found = cand, true
+					break
+				}
+			}
+		}
+		if !found {
+			// fallback для импорта / первого read: первый свободный интерфейс
+			for _, cand := range real {
+				if !matched[cand.Id] {
+					ri, found = cand, true
+					break
+				}
+			}
 		}
 		if !found {
 			// интерфейс удалён через UI
 			m["iface_id"] = 0
-			m["ip_name"] = ""
+			m["ippool"] = 0
 			m["ip_count"] = 0
+			m["ips"] = []interface{}{}
 			continue
 		}
 		matched[ri.Id] = true
 		m["iface_id"] = ri.Id
 		m["bridge"] = ri.Bridge
-		if m["ip_name"].(string) != "" {
-			if len(ri.Ip) > 0 {
-				m["ip_name"] = ri.Ip[0]
-			} else {
-				m["ip_name"] = ""
-			}
-		} else if m["ippool"].(int) != 0 {
-			m["ip_count"] = len(ri.Ip)
+		if poolId := poolIdByIface[ri.Id]; poolId > 0 {
+			m["ippool"] = poolId
+			m["ip_count"] = poolCntByIface[ri.Id]
+		} else if m["ippool"].(int) > 0 {
+			// пуловые адреса исчезли
+			m["ip_count"] = 0
 		}
+		ips := make([]interface{}, 0, len(manualByIface[ri.Id]))
+		for _, addr := range manualByIface[ri.Id] {
+			ips = append(ips, map[string]interface{}{"ip_name": addr})
+		}
+		m["ips"] = ips
 	}
 
 	// интерфейсы, добавленные через UI: есть в API, но нет в конфиге
 	for _, ri := range real {
-		if !matched[ri.Id] {
-			extra := map[string]interface{}{
-				"iface_id": ri.Id,
-				"bridge":   ri.Bridge,
-				"ip_name":  "",
-				"ippool":   0,
-				"ip_count": len(ri.Ip),
-			}
-			if len(ri.Ip) > 0 {
-				extra["ip_name"] = ri.Ip[0]
-			}
-			ci = append(ci, extra)
+		if matched[ri.Id] {
+			continue
 		}
+		if ri.IsMainNetwork && hadEntries {
+			// интерфейс по умолчанию, созданный платформой, не описан в конфиге
+			// и не управляется terraform (защита от случайного удаления)
+			continue
+		}
+		extra := map[string]interface{}{
+			"iface_id": ri.Id,
+			"bridge":   ri.Bridge,
+			"ippool":   0,
+			"ip_count": 0,
+			"ips":      []interface{}{},
+		}
+		if poolId := poolIdByIface[ri.Id]; poolId > 0 {
+			extra["ippool"] = poolId
+			extra["ip_count"] = poolCntByIface[ri.Id]
+		}
+		for _, addr := range manualByIface[ri.Id] {
+			extra["ips"] = append(extra["ips"].([]interface{}), map[string]interface{}{"ip_name": addr})
+		}
+		ci = append(ci, extra)
 	}
 	if err := d.Set("custom_interfaces", ci); err != nil {
 		return err
@@ -1349,7 +1611,7 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 	if err != nil {
 		return err
 	}
-		diskById := map[int]vm6api.DiskInfo{}
+	diskById := map[int]vm6api.DiskInfo{}
 	diskByBoot := map[int]vm6api.DiskInfo{}
 	for _, rd := range realDisks {
 		diskById[rd.Id] = rd
@@ -1390,7 +1652,7 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 		m["boot_order"] = rd.BootOrder
 		m["bus"] = rd.Bus
 		m["expand_part"] = rd.ExpandPart
-		m["is_main"] = rd.IsMain 
+		m["is_main"] = rd.IsMain
 	}
 
 	// диски, добавленные через UI: есть в API, но нет в конфиге
@@ -1425,67 +1687,161 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 	return nil
 }
 
-func updateIfaceIp(client *vm6api.Client, vmr *vm6api.VmRef, ifaceId int, ri vm6api.HostIface, newM map[string]interface{}) error {
-	ipName, _ := newM["ip_name"].(string)
-
-	// 1. Ручной адрес — через ip_settings (это у вас работает)
-	if ipName != "" {
-		return client.UpdateVmIfaceIpSettings(vmr, ifaceId, map[string]interface{}{
-			"is_main_network": ri.IsMainNetwork,
-			"ip_name":         ipName,
-		})
+// getVmIpRecords возвращает IP-записи ВМ в виде словарей.
+// Отсутствие адресов у ВМ ошибкой не считается.
+func getVmIpRecords(client *vm6api.Client, vmr *vm6api.VmRef) ([]map[string]interface{}, error) {
+	raw, err := client.GetVmIpsInfo(vmr)
+	if err != nil {
+		if strings.Contains(err.Error(), "can't find ips") {
+			return nil, nil
+		}
+		return nil, err
 	}
+	records := make([]map[string]interface{}, 0, len(raw))
+	for _, item := range raw {
+		if m, ok := item.(map[string]interface{}); ok {
+			records = append(records, m)
+		}
+	}
+	return records, nil
+}
 
-	// 2. Пул
-	cnt, _ := newM["ip_count"].(int)
+// id интерфейса, к которому привязана IP-запись (в API это host.interface)
+func ipRecordIfaceId(m map[string]interface{}) int {
+	if host, ok := m["host"].(map[string]interface{}); ok {
+		if id, ok := host["interface"].(float64); ok {
+			return int(id)
+		}
+	}
+	// запасной вариант для других версий API
+	if id, ok := m["interface_id"].(float64); ok {
+		return int(id)
+	}
+	return 0
+}
+
+// id пула, из которого выдан адрес (0 — ручной адрес)
+func ipRecordPoolId(m map[string]interface{}) int {
+	if id, ok := m["ippool"].(float64); ok {
+		return int(id)
+	}
+	return 0
+}
+
+func ipRecordAddr(m map[string]interface{}) string {
+	addr, _ := m["ip_addr"].(string)
+	return addr
+}
+
+func ipRecordId(m map[string]interface{}) int {
+	if id, ok := m["id"].(float64); ok {
+		return int(id)
+	}
+	return 0
+}
+
+// cluster_interface для запросов AddVmIp: 0 — основная сеть кластера, 1 — вторая
+func clusterIfFor(isMainNetwork bool) int {
+	if isMainNetwork {
+		return 0
+	}
+	return 1
+}
+
+// addIfaceManualIp добавляет один ручной IP (ip_name) на интерфейс
+func addIfaceManualIp(client *vm6api.Client, vmr *vm6api.VmRef, ifaceId int, isMainNetwork bool, addr string) error {
+	return client.AddVmIp(vmr, map[string]interface{}{
+		"interfaces": []map[string]interface{}{
+			{
+				"cluster_interface": clusterIfFor(isMainNetwork),
+				"host_interface":    ifaceId,
+				"ip_name":           addr,
+			},
+		},
+	})
+}
+
+// addIfacePoolIps выдаёт cnt адресов из пула на интерфейс
+func addIfacePoolIps(client *vm6api.Client, vmr *vm6api.VmRef, ifaceId int, isMainNetwork bool, pool, cnt int) error {
 	if cnt <= 0 {
 		cnt = 1
-	}
-	pool, _ := newM["ippool"].(int)
-	if pool <= 0 {
-		return fmt.Errorf("iface %d: ippool must be set when ip_name is empty", ifaceId)
-	}
-
-	// 2a. Снять текущие адреса этого интерфейса (host/ip добавляет, а не заменяет)
-	if len(ri.Ip) > 0 {
-		ips, err := client.GetVmIpsInfo(vmr)
-		if err != nil {
-			return err
-		}
-		idByAddr := map[string]int{}
-		for _, raw := range ips {
-			m, ok := raw.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			addr, _ := m["ip_addr"].(string)
-			id, _ := m["id"].(float64)
-			if addr != "" {
-				idByAddr[addr] = int(id)
-			}
-		}
-		for _, addr := range ri.Ip {
-			if id, ok := idByAddr[addr]; ok {
-				if err := client.DeleteIp(id); err != nil {
-					return err
-				}
-			}
-		}
-	}
-
-	// 2b. Выдать из пула, нацелившись на конкретный интерфейс
-	clusterIf := 0
-	if !ri.IsMainNetwork {
-		clusterIf = 1
 	}
 	return client.AddVmIp(vmr, map[string]interface{}{
 		"interfaces": []map[string]interface{}{
 			{
-				"cluster_interface": clusterIf,
+				"cluster_interface": clusterIfFor(isMainNetwork),
 				"host_interface":    ifaceId,
 				"ipv4_number":       cnt,
 				"ipv4_pool":         []int{pool},
 			},
 		},
 	})
+}
+
+// createCustomIfaceWithIps создаёт интерфейс без IP и выдаёт на него адреса:
+// сначала из пула (ippool/ip_count), затем все ручные из списка ips
+func createCustomIfaceWithIps(client *vm6api.Client, vmr *vm6api.VmRef, m map[string]interface{}) (int, error) {
+	br, err := client.GetNodeBridge(vmr, m["bridge"].(string))
+	if err != nil {
+		return 0, err
+	}
+	ifaceId, err := client.CreateVmIface(vmr, map[string]interface{}{
+		"bridge_id":       br.Id,
+		"is_main_network": br.IsMainNetwork,
+		"no_ip":           true,
+	})
+	if err != nil {
+		return 0, err
+	}
+	if pool := m["ippool"].(int); pool > 0 {
+		cnt := m["ip_count"].(int)
+		if err := addIfacePoolIps(client, vmr, ifaceId, br.IsMainNetwork, pool, cnt); err != nil {
+			return ifaceId, err
+		}
+	}
+	for _, ipRaw := range m["ips"].([]interface{}) {
+		ip := ipRaw.(map[string]interface{})
+		addr := ip["ip_name"].(string)
+		if addr == "" {
+			continue
+		}
+		if err := addIfaceManualIp(client, vmr, ifaceId, br.IsMainNetwork, addr); err != nil {
+			return ifaceId, err
+		}
+	}
+	return ifaceId, nil
+}
+
+func extractIpNames(ips []interface{}) []string {
+	var names []string
+	for _, raw := range ips {
+		if m, ok := raw.(map[string]interface{}); ok {
+			if name := m["ip_name"].(string); name != "" {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
+}
+
+func contains(slice []string, item string) bool {
+	for _, s := range slice {
+		if s == item {
+			return true
+		}
+	}
+	return false
+}
+
+// equalStrings сравнивает списки адресов как множества (порядок не важен)
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, s := range a {
+		if !contains(b, s) {
+			return false
+		}
+	}
+	return true
 }

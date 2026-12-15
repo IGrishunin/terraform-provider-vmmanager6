@@ -1,3 +1,9 @@
+## 2026-12-14
+
+* Add support for multiple manual IPs per interface: new `ips` block inside `custom_interfaces`
+* Custom interfaces are now created and populated with IPs after the VM is created (a single manual IP per interface is a platform limitation at VM creation)
+* Fixed pool IP change detection in custom interfaces (API fields `ippool` and `host.interface`)
+
 ## 2022-07-26
 
 * Add preset selection
