@@ -1,3 +1,7 @@
+## 2026-12-15
+
+* Add `efi_boot` attribute to `vmmanager6_vm_qemu`: select UEFI or Legacy BIOS boot mode at VM creation (changing it forces a new VM)
+
 ## 2026-12-14
 
 * Add support for multiple manual IPs per interface: new `ips` block inside `custom_interfaces`

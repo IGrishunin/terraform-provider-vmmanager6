@@ -137,6 +137,13 @@ func resourceVmQemu() *schema.Resource {
 				Computed:    true,
 				Description: "id of VM preset. Preset will overwrite your cpu/mem/disk settings",
 			},
+			"efi_boot": {
+				Type:        schema.TypeBool,
+				Optional:    true,
+				Default:     false,
+				ForceNew:    true,
+				Description: "VM boot mode. false (default) - Legacy BIOS, true - UEFI. Changing this value forces a new VM",
+			},
 			"disk_id": {
 				Type:        schema.TypeInt,
 				Optional:    true,
@@ -510,6 +517,7 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 		//CpuMode:          d.Get("cpu_mode").(string),
 		CpuMode:   cpuMode,
 		Preset:    d.Get("preset").(int),
+		EfiBoot:   d.Get("efi_boot").(bool),
 		IPv4Pools: ipv4_pools_int,
 		Recipes:   recipes_api,
 		// Интерфейсы создаются платформой из этого payload;
@@ -1367,6 +1375,7 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 	d.Set("disk_id", config.QemuDisks.Id)
 	d.Set("anti_spoofing", config.AntiSpoofing)
 	d.Set("cpu_mode", config.CpuMode)
+	d.Set("efi_boot", config.EfiBoot)
 
 	ipconfig, err := vm6api.NewConfigQemuIpsFromApi(vmr, client)
 	if err != nil {

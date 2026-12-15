@@ -9,6 +9,7 @@ resource "vmmanager6_vm_qemu" "example" {
   memory        = 4096                      
   cpu_mode      = "default"
   anti_spoofing = false
+  efi_boot      = false
   password      = "ChangeMe123!"
 
   disks {
