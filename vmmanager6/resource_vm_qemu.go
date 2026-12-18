@@ -754,6 +754,13 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 		return diag.FromErr(err)
 	}
 
+	if d.HasChange("live_resize") {
+		live := d.Get("live_resize").(bool)
+		logger.Debug().Int("vmid", vmID).Msgf("Setting live_resize=%v", live)
+		if err := client.SetVmLiveResize(vmr, live); err != nil {
+			return diag.FromErr(err)
+		}
+	}
 	if d.HasChange("disks") {
 		_, newRaw := d.GetChange("disks")
 		newList := newRaw.([]interface{})
@@ -1453,6 +1460,7 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 	d.Set("efi_boot", config.EfiBoot)
 	d.Set("gpu_passthrough_count", config.GpuPassthroughCount)
 	d.Set("hot_plug", config.HotPlug)
+	d.Set("live_resize", config.LiveResize)
 
 	ipconfig, err := vm6api.NewConfigQemuIpsFromApi(vmr, client)
 	if err != nil {
