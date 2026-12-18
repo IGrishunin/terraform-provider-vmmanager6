@@ -143,6 +143,18 @@ func resourceVmQemu() *schema.Resource {
 				Default:     false,
 				Description: "VM boot mode. false (default) - Legacy BIOS, true - UEFI",
 			},
+			"hot_plug": {
+				Type:        schema.TypeBool,
+				Optional:    true,
+				Default:     false,
+				Description: "Increase vCPU and RAM without rebooting the VM. Reserves part of the VM RAM. Decreasing values still reboots the VM",
+			},
+			"live_resize": {
+				Type:        schema.TypeBool,
+				Optional:    true,
+				Default:     false,
+				Description: "Increase disk size without rebooting the VM (block device only, guest partition is not grown). When false, disks are resized with reboot and expand_part is applied",
+			},
 			"gpu_passthrough_count": {
 				Type:     schema.TypeInt,
 				Optional: true,
@@ -370,6 +382,36 @@ func resourceVmQemu() *schema.Resource {
 					},
 				},
 			},
+			"firewall_rules": {
+				Type:        schema.TypeList,
+				Optional:    true,
+				Description: "Port blocking rules applied by the platform firewall on the cluster node. direction=in matches destination port, out matches source port",
+				Elem: &schema.Resource{
+					Schema: map[string]*schema.Schema{
+						"direction": {
+							Type:         schema.TypeString,
+							Required:     true,
+							ValidateFunc: validation.StringInSlice([]string{"in", "out"}, false),
+						},
+						"ports": {
+							Type:        schema.TypeString,
+							Required:    true,
+							Description: `Single port "25" or range "137-139"`,
+						},
+						"protocols": {
+							Type:        schema.TypeSet,
+							Computed:    true,
+							Description: "Protocols blocked by the platform. VMmanager always blocks TCP and UDP together",
+							Elem:        &schema.Schema{Type: schema.TypeString},
+						},
+						"action": {
+							Type:     schema.TypeString,
+							Optional: true,
+							Default:  "drop",
+						},
+					},
+				},
+			},
 		},
 	}
 	return thisResource
@@ -508,32 +550,36 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 		}
 		apiCi = append(apiCi, entry)
 	}
+	fwRules, err := firewallRulesFromResource(d)
+	if err != nil {
+		return err
+	}
 
 	config := vm6api.ConfigNewQemu{
-		Name:          d.Get("name").(string),
-		Description:   d.Get("desc").(string),
-		Memory:        memory,
-		QemuCores:     cores,
-		Disks:         apiDisks,
-		Cluster:       d.Get("cluster").(int),
-		Node:          d.Get("node").(int),
-		Account:       d.Get("account").(int),
-		Domain:        d.Get("domain").(string),
-		Password:      d.Get("password").(string),
-		IPv4:          d.Get("ipv4_number").(int),
-		Os:            d.Get("os").(int),
-		Anti_spoofing: d.Get("anti_spoofing").(bool),
-		//CpuMode:          d.Get("cpu_mode").(string),
+		Name:                d.Get("name").(string),
+		Description:         d.Get("desc").(string),
+		Memory:              memory,
+		QemuCores:           cores,
+		Disks:               apiDisks,
+		Cluster:             d.Get("cluster").(int),
+		Node:                d.Get("node").(int),
+		Account:             d.Get("account").(int),
+		Domain:              d.Get("domain").(string),
+		Password:            d.Get("password").(string),
+		IPv4:                d.Get("ipv4_number").(int),
+		Os:                  d.Get("os").(int),
+		Anti_spoofing:       d.Get("anti_spoofing").(bool),
 		CpuMode:             cpuMode,
 		Preset:              d.Get("preset").(int),
 		EfiBoot:             d.Get("efi_boot").(bool),
 		GpuPassthroughCount: d.Get("gpu_passthrough_count").(int),
 		IPv4Pools:           ipv4_pools_int,
 		Recipes:             recipes_api,
-		// Интерфейсы создаются платформой из этого payload;
-		// дополнительные IP выдаются после создания ВМ (см. ниже)
-		CustomInterfaces: apiCi,
-		Vxlans:           d.Get("vxlan").([]interface{}),
+		CustomInterfaces:    apiCi,
+		Vxlans:              d.Get("vxlan").([]interface{}),
+		FirewallRules:       fwRules,
+		HotPlug:             d.Get("hot_plug").(bool),
+		LiveResize:          d.Get("live_resize").(bool),
 	}
 	vmid, err := config.CreateVm(client)
 	if err != nil {
@@ -821,7 +867,7 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 			}
 			if newSize != rd.SizeMib {
 				editParams["size_mib"] = newSize
-				editParams["live_resize"] = true
+				editParams["live_resize"] = d.Get("live_resize").(bool)
 			}
 
 			// expand_part (в т.ч. очистка — поле nullable)
@@ -1224,6 +1270,14 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 		}
 	}
 
+	if d.HasChange("hot_plug") {
+		hp := d.Get("hot_plug").(bool)
+		logger.Debug().Int("vmid", vmID).Msgf("Setting hot_plug=%v", hp)
+		if err := client.SetVmHotPlug(vmr, hp); err != nil {
+			return diag.FromErr(err)
+		}
+	}
+
 	if d.HasChanges("cores", "memory", "cpu_mode", "anti_spoofing", "efi_boot") {
 		config := vm6api.ResourcesQemu{
 			Cores:        d.Get("cores").(int),
@@ -1282,6 +1336,16 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 		logger.Debug().Int("vmid", vmID).Msgf("Updating VM owner %v", d.Get("account").(int))
 		err = client.ChangeOwner(vmr, d.Get("account").(int))
 		if err != nil {
+			return diag.FromErr(err)
+		}
+	}
+	if d.HasChange("firewall_rules") {
+		rules, err := firewallRulesFromResource(d)
+		if err != nil {
+			return diag.FromErr(err)
+		}
+		logger.Debug().Int("vmid", vmID).Msgf("Updating firewall rules: %+v", rules)
+		if err := client.SetVmFirewallRules(vmr, rules); err != nil {
 			return diag.FromErr(err)
 		}
 	}
@@ -1388,6 +1452,7 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 	d.Set("cpu_mode", config.CpuMode)
 	d.Set("efi_boot", config.EfiBoot)
 	d.Set("gpu_passthrough_count", config.GpuPassthroughCount)
+	d.Set("hot_plug", config.HotPlug)
 
 	ipconfig, err := vm6api.NewConfigQemuIpsFromApi(vmr, client)
 	if err != nil {
@@ -1464,6 +1529,63 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 			}
 			poolsByIface[id][p] = true
 		}
+	}
+
+	apiRules, err := client.GetVmFirewallRules(vmr)
+	if err != nil {
+		return err
+	}
+	byKey := map[string]vm6api.FirewallRule{}
+	for _, r := range apiRules {
+		byKey[fwRuleKey(r)] = r
+	}
+	fw := d.Get("firewall_rules").([]interface{})
+	flatFW := make([]interface{}, 0, len(fw)+len(apiRules))
+	seenFW := map[string]bool{}
+	for _, raw := range fw {
+		m, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		portsStr, _ := m["ports"].(string)
+		start, end, err := parsePorts(portsStr)
+		if err != nil {
+			continue
+		}
+		dir, _ := m["direction"].(string)
+		action, _ := m["action"].(string)
+		if action == "" {
+			action = "drop"
+		}
+		var fwAllProtocols = []string{"tcp", "udp"}
+		key := fwRuleKey(vm6api.FirewallRule{
+			Action: action, 
+			Direction: dir,
+			Protocols: append([]string(nil), fwAllProtocols...),
+			PortStart: start, 
+			PortEnd: end,
+		})
+		if seenFW[key] {
+			continue
+		}
+		if r, ok := byKey[key]; ok {
+			seenFW[key] = true
+			flatFW = append(flatFW, fwRuleToMap(r))
+		}
+		// правила нет в API (снято через UI) — plan предложит вернуть
+	}
+	var extraFW []string
+	for k := range byKey {
+		if !seenFW[k] {
+			extraFW = append(extraFW, k)
+		}
+	}
+	sort.Strings(extraFW)
+	for _, k := range extraFW {
+		flatFW = append(flatFW, fwRuleToMap(byKey[k]))
+	}
+	if err := d.Set("firewall_rules", flatFW); err != nil {
+		return err
 	}
 
 	ci := d.Get("custom_interfaces").([]interface{})
@@ -2122,5 +2244,130 @@ func customizeDiffVmQemu(ctx context.Context, d *schema.ResourceDiff, meta inter
 			}
 		}
 	}
+
+	fwSeen := map[string]bool{}
+	fws, _ := d.Get("firewall_rules").([]interface{})
+	for i, raw := range fws {
+		m, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		dir, _ := m["direction"].(string)
+		if dir != "in" && dir != "out" {
+			return fmt.Errorf("firewall_rules[%d]: direction должен быть in или out", i)
+		}
+		portsStr, _ := m["ports"].(string)
+		start, end, err := parsePorts(portsStr)
+		if err != nil {
+			return fmt.Errorf("firewall_rules[%d]: %v", i, err)
+		}
+		action, _ := m["action"].(string)
+		if action == "" {
+			action = "drop"
+		}
+		var fwAllProtocols = []string{"tcp", "udp"}
+		key := fwRuleKey(vm6api.FirewallRule{
+			Action: action, 
+			Direction: dir, 
+			Protocols: append([]string(nil), fwAllProtocols...),
+			PortStart: start, 
+			PortEnd: end})
+		if fwSeen[key] {
+			return fmt.Errorf("firewall_rules[%d]: дублирующееся правило", i)
+		}
+		fwSeen[key] = true
+	}
 	return nil
+}
+func parsePorts(s string) (int, int, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, 0, fmt.Errorf("ports is empty")
+	}
+	parts := strings.SplitN(s, "-", 2)
+	start, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid ports %q", s)
+	}
+	end := start
+	if len(parts) == 2 {
+		if end, err = strconv.Atoi(strings.TrimSpace(parts[1])); err != nil {
+			return 0, 0, fmt.Errorf("invalid ports %q", s)
+		}
+	}
+	if start < 1 || start > 65535 || end < start || end > 65535 {
+		return 0, 0, fmt.Errorf("invalid port range %q: need 1<=start<=end<=65535", s)
+	}
+	return start, end, nil
+}
+
+func formatPorts(start, end int) string {
+	if end == 0 || end == start {
+		return strconv.Itoa(start)
+	}
+	return fmt.Sprintf("%d-%d", start, end)
+}
+
+func fwProtos(m map[string]interface{}) []string {
+	var out []string
+	if ps, ok := m["protocols"].(*schema.Set); ok {
+		for _, p := range ps.List() {
+			if s, ok := p.(string); ok && s != "" {
+				out = append(out, strings.ToLower(s))
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func fwRuleKey(r vm6api.FirewallRule) string {
+	p := append([]string(nil), r.Protocols...)
+	sort.Strings(p)
+	return fmt.Sprintf("%s|%s|%s|%s", r.Action, r.Direction, strings.Join(p, ","), formatPorts(r.PortStart, r.PortEnd))
+}
+
+func fwRuleToMap(r vm6api.FirewallRule) map[string]interface{} {
+	p := append([]string(nil), r.Protocols...)
+	sort.Strings(p)
+	ps := make([]interface{}, 0, len(p))
+	for _, s := range p {
+		ps = append(ps, s)
+	}
+	return map[string]interface{}{
+		"action":    r.Action,
+		"direction": r.Direction,
+		"protocols": ps,
+		"ports":     formatPorts(r.PortStart, r.PortEnd),
+	}
+}
+
+func firewallRulesFromResource(d *schema.ResourceData) ([]vm6api.FirewallRule, error) {
+	raw, _ := d.Get("firewall_rules").([]interface{})
+	out := make([]vm6api.FirewallRule, 0, len(raw))
+	for i, r := range raw {
+		m, ok := r.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		portsStr, _ := m["ports"].(string)
+		start, end, err := parsePorts(portsStr)
+		if err != nil {
+			return nil, fmt.Errorf("firewall_rules[%d]: %v", i, err)
+		}
+		dir, _ := m["direction"].(string)
+		action, _ := m["action"].(string)
+		if action == "" {
+			action = "drop"
+		}
+		var fwAllProtocols = []string{"tcp", "udp"}
+		out = append(out, vm6api.FirewallRule{
+			Action:    action,
+			Direction: dir,
+			Protocols: append([]string(nil), fwAllProtocols...),
+			PortStart: start,
+			PortEnd:   end,
+		})
+	}
+	return out, nil
 }
