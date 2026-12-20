@@ -412,6 +412,18 @@ func resourceVmQemu() *schema.Resource {
 					},
 				},
 			},
+			"is_protected": {
+				Type:        schema.TypeBool,
+				Optional:    true,
+				Default:     false,
+				Description: "Protect VM from deletion",
+			},
+			"extended_protection": {
+				Type:        schema.TypeBool,
+				Optional:    true,
+				Default:     false,
+				Description: "Prohibit major operations on the VM (reinstall, migrate, snapshot, etc.)",
+			},
 		},
 	}
 	return thisResource
@@ -586,6 +598,16 @@ func resourceVmQemuCreate(d *schema.ResourceData, meta interface{}) error {
 		return err
 	}
 	d.SetId(fmt.Sprint(vmid))
+
+	isProtected := d.Get("is_protected").(bool)
+	extendedProtection := d.Get("extended_protection").(bool)
+	if isProtected || extendedProtection {
+		vmr := vm6api.NewVmRef(vmid)
+		if err := client.SetVmProtection(vmr, isProtected, extendedProtection); err != nil {
+			return err
+		}
+	}
+
 	if len(attachDisks) > 0 {
 		vmr := vm6api.NewVmRef(vmid)
 		for _, dm := range attachDisks {
@@ -1374,6 +1396,16 @@ func resourceVmQemuUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 		}
 		d.Set("ip_addresses", flatIpConfig)
 	}
+
+	// 8. Protection settings
+	if d.HasChanges("is_protected", "extended_protection") {
+		isProtected := d.Get("is_protected").(bool)
+		extendedProtection := d.Get("extended_protection").(bool)
+		logger.Debug().Int("vmid", vmID).Msgf("Updating VM protection: is_protected=%v, extended_protection=%v", isProtected, extendedProtection)
+		if err := client.SetVmProtection(vmr, isProtected, extendedProtection); err != nil {
+			return diag.FromErr(err)
+		}
+	}
 	var diags diag.Diagnostics
 	return diags
 }
@@ -1461,6 +1493,8 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 	d.Set("gpu_passthrough_count", config.GpuPassthroughCount)
 	d.Set("hot_plug", config.HotPlug)
 	d.Set("live_resize", config.LiveResize)
+	d.Set("is_protected", config.IsProtected)
+	d.Set("extended_protection", config.ExtendedProtection)
 
 	ipconfig, err := vm6api.NewConfigQemuIpsFromApi(vmr, client)
 	if err != nil {
@@ -2218,6 +2252,12 @@ func normalizeIpsForRead(ips []interface{}) []interface{} {
 }
 
 func customizeDiffVmQemu(ctx context.Context, d *schema.ResourceDiff, meta interface{}) error {
+	extendedProtection := d.Get("extended_protection").(bool)
+	isProtected := d.Get("is_protected").(bool)
+	if extendedProtection && !isProtected {
+		return fmt.Errorf("extended_protection cannot be true when is_protected is false. Enable is_protected first")
+	}
+
 	for i, raw := range d.Get("custom_interfaces").([]interface{}) {
 		m, ok := raw.(map[string]interface{})
 		if !ok {
