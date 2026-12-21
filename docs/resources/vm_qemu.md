@@ -14,18 +14,24 @@ description: |-
 
 ```terraform
 resource "vmmanager6_vm_qemu" "example" {
-  name          = "web-01"
-  domain        = "web-01.example.com"
-  desc          = "Web server"
-  os            = 1                    
-  account       = 100000                   
-  cluster       = 1
-  cores         = 2
-  memory        = 4096                      
-  cpu_mode      = "default"
-  anti_spoofing = false
-  efi_boot      = false
-  password      = "ChangeMe123!"
+  name                  = "vm-01"
+  domain                = "vm-01.example.com"
+  desc                  = "Terraform based VM"
+  os                    = 1                    
+  account               = 100000                   
+  cluster               = 1
+  node                  = 0
+  cores                 = 2
+  memory                = 4096                      
+  cpu_mode              = "default"
+  anti_spoofing         = false
+  efi_boot              = false
+  password              = "ChangeMe123!"
+  live_resize           = true
+  gpu_passthrough_count = 0
+  hot_plug              = true
+  is_protected          = true
+  extended_protection   = true
 
   disks {
     size_mib    = 20480
@@ -41,6 +47,7 @@ resource "vmmanager6_vm_qemu" "example" {
     name       = "data"
     size_mib   = 51200
     boot_order = 2
+    bus        = "scsi"
   }
   disks {
     disk_id = 33
@@ -57,42 +64,57 @@ resource "vmmanager6_vm_qemu" "example" {
   }
   custom_interfaces {
     bridge   = "vmbr1"
-    ippool   = 6
-    ip_count = 2
+    ips {
+      ippool = 6
+      ip_count = 1
+    }
   }
 
-  vxlan = [
-    {
+  vxlan {
       id          = 1
       ipnet       = 6
       ipv4_number = 1
-    },
-    {
+  }
+  vxlan {
       id          = 1
       ipnet       = 7
-      ipv4_number =1
-    },
-    {
+      ipv4_number = 1
+  }
+  vxlan {
       id          = 2
       ipnet       = 74
       ipv4_number = 1
-    },
-  ]
+  }
 
-  recipes = [
-    {
-      recipe = 3
-      recipe_params = [
-        { name = "USERNAME", value = "admin" },
-        { name = "SSH_PUBLIC_KEY", value = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..." },
-      ]
+  firewall_rules {
+    direction = "in" 
+    ports = "80"
+  }
+  firewall_rules {
+    direction = "out" 
+    ports = "443"
+  }
+  firewall_rules {
+    direction = "in" 
+    ports = "444-450"
+  }
+
+  recipes {
+    recipe = 3
+    recipe_params { 
+      name = "USERNAME"
+      value = "admin"
     }
-  ]
+    recipe_params { 
+      name = "SSH_PUBLIC_KEY"
+      value = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..." 
+    }
+  }
 }
 
 resource "vmmanager6_vm_qemu" "with_preset" {
-  name     = "db-01"
-  domain   = "db-01.example.com"
+  name     = "vm-02"
+  domain   = "vm-02.example.com"
   os       = 1
   password = "ChangeMe123!"
   preset   = 6
@@ -121,9 +143,14 @@ resource "vmmanager6_vm_qemu" "with_preset" {
 - `disk_id` (Number) Internal variable. Main disk ID of VM
 - `disks` (Block List) List of disks for the VM. Overrides the deprecated 'disk' parameter. (see [below for nested schema](#nestedblock--disks))
 - `efi_boot` (Boolean) VM boot mode. false (default) - Legacy BIOS, true - UEFI
+- `extended_protection` (Boolean) Prohibit major operations on the VM (reinstall, migrate, snapshot, etc.)
+- `firewall_rules` (Block List) Port blocking rules applied by the platform firewall on the cluster node. direction=in matches destination port, out matches source port (see [below for nested schema](#nestedblock--firewall_rules))
 - `gpu_passthrough_count` (Number) Number of GPUs passed through to the VM. 0 (default) - passthrough disabled. Changing this value forces a new VM
+- `hot_plug` (Boolean) Increase vCPU and RAM without rebooting the VM. Reserves part of the VM RAM. Decreasing values still reboots the VM
 - `ipv4_number` (Number) Number of ipv4 addresses
 - `ipv4_pools` (List of Number) VMmanager ip pools, to use for ip assignment
+- `is_protected` (Boolean) Protect VM from deletion
+- `live_resize` (Boolean) Increase disk size without rebooting the VM (block device only, guest partition is not grown). When false, disks are resized with reboot and expand_part is applied
 - `memory` (Number) RAM Size of VM in Megabytes
 - `node` (Number) VMmanager 6 node id
 - `preset` (Number) id of VM preset. Preset will overwrite your cpu/mem/disk settings
@@ -141,21 +168,20 @@ resource "vmmanager6_vm_qemu" "with_preset" {
 Optional:
 
 - `bridge` (String)
-- `ip_count` (Number)
-- `ippool` (Number)
-- `ips` (Block List) Manual IP addresses (ip_name) issued to this interface. Any number of addresses is allowed (see [below for nested schema](#nestedblock--custom_interfaces--ips))
+- `ips` (Block List) IP allocations: each block is either a manual address (ip_name) or a pool allocation (ippool + ip_count). Multiple pools per interface are allowed (see [below for nested schema](#nestedblock--custom_interfaces--ips))
 
 Read-Only:
 
 - `iface_id` (Number) Internal. VMmanager iface id
 
-
 <a id="nestedblock--custom_interfaces--ips"></a>
 ### Nested Schema for `custom_interfaces.ips`
 
-Required:
+Optional:
 
-- `ip_name` (String) IP address to assign to the interface
+- `ip_count` (Number) Number of addresses to allocate from ippool (defaults to 1)
+- `ip_name` (String) Manual IP address to assign
+- `ippool` (Number) Pool id to allocate addresses from
 
 
 
@@ -173,6 +199,23 @@ Optional:
 - `size_mib` (Number)
 - `storage` (Number)
 - `tags` (List of Number)
+
+
+<a id="nestedblock--firewall_rules"></a>
+### Nested Schema for `firewall_rules`
+
+Required:
+
+- `direction` (String)
+- `ports` (String) Single port "25" or range "137-139"
+
+Optional:
+
+- `action` (String)
+
+Read-Only:
+
+- `protocols` (Set of String) Protocols blocked by the platform. VMmanager always blocks TCP and UDP together
 
 
 <a id="nestedblock--recipes"></a>
