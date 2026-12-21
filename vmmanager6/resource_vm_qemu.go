@@ -1756,7 +1756,19 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 		//}
 	}
 
-	// интерфейсы, добавленные через UI: есть в API, но нет в конфиге
+	autoCntByIfacePool := map[int]map[int]int{}
+	for _, rec := range ipRecords {
+		id := ipRecordIfaceId(rec)
+		if id == 0 {
+			continue
+		}
+		if p := ipRecordPoolId(rec); p > 0 {
+			if autoCntByIfacePool[id] == nil {
+				autoCntByIfacePool[id] = map[int]int{}
+			}
+			autoCntByIfacePool[id][p]++
+		}
+	}
 	for _, ri := range real {
 		if matched[ri.Id] {
 			continue
@@ -1766,21 +1778,38 @@ func _resourceVmQemuRead(d *schema.ResourceData, meta interface{}) error {
 			// и не управляется terraform (защита от случайного удаления)
 			continue
 		}
-		extra := map[string]interface{}{
+
+		// Собираем блоки ips правильно
+		var ips []interface{}
+
+		// 1. Пуловые адреса — как отдельные блоки с ippool/ip_count
+		var poolIds []int
+		for p := range poolsByIface[ri.Id] {
+			poolIds = append(poolIds, p)
+		}
+		sort.Ints(poolIds) // детерминированный порядок
+		for _, p := range poolIds {
+			ips = append(ips, map[string]interface{}{
+				"ip_name":  "",
+				"ippool":   p,
+				"ip_count": autoCntByIfacePool[ri.Id][p],
+			})
+		}
+
+		// 2. Ручные адреса — как блоки только с ip_name
+		for _, addr := range manualByIface[ri.Id] {
+			ips = append(ips, map[string]interface{}{
+				"ip_name":  addr,
+				"ippool":   0,
+				"ip_count": 0,
+			})
+		}
+
+		ci = append(ci, map[string]interface{}{
 			"iface_id": ri.Id,
 			"bridge":   ri.Bridge,
-			"ippool":   0,
-			"ip_count": 0,
-			"ips":      []interface{}{},
-		}
-		if poolId := poolIdByIface[ri.Id]; poolId > 0 {
-			extra["ippool"] = poolId
-			extra["ip_count"] = poolCntByIface[ri.Id]
-		}
-		for _, addr := range manualByIface[ri.Id] {
-			extra["ips"] = append(extra["ips"].([]interface{}), map[string]interface{}{"ip_name": addr})
-		}
-		ci = append(ci, extra)
+			"ips":      ips,
+		})
 	}
 	if err := d.Set("custom_interfaces", ci); err != nil {
 		return err
