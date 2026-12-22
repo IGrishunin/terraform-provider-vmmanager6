@@ -1,1 +1,1 @@
-terraform import vmmanager6_vm_qemu.example 42
+terraform import vmmanager6_vm_qemu.example 1

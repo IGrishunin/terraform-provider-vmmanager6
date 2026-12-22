@@ -1,0 +1,1 @@
+terraform import vmmanager6_vxlan.example 1

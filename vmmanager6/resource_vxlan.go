@@ -93,7 +93,6 @@ func resourceVxlanCreate(d *schema.ResourceData, meta interface{}) error {
 	account := d.Get("account").(int)
 	name := d.Get("name").(string)
 
-	// идемпотентность: уже существует — берём под управление
 	if id, err := client.VxLANFindByName(account, name); err == nil && id != 0 {
 		d.SetId(strconv.Itoa(id))
 		return _resourceVxlanRead(d, meta)
@@ -137,7 +136,6 @@ func resourceVxlanUpdate(ctx context.Context, d *schema.ResourceData, meta inter
 		return diag.FromErr(err)
 	}
 
-	// мета: только изменившиеся поля
 	params := map[string]interface{}{}
 	if d.HasChange("name") {
 		params["name"] = d.Get("name").(string)
@@ -159,7 +157,6 @@ func resourceVxlanUpdate(ctx context.Context, d *schema.ResourceData, meta inter
 		return diag.FromErr(err)
 	}
 
-	// подсети — отдельные ручки
 	if d.HasChange("ipnets") {
 		desired := make([]vm6api.VxLANipnet, 0)
 		for _, raw := range d.Get("ipnets").([]interface{}) {
@@ -174,7 +171,6 @@ func resourceVxlanUpdate(ctx context.Context, d *schema.ResourceData, meta inter
 		}
 	}
 
-	// обязательно: заполнить Computed id новых подсетей
 	if err := _resourceVxlanRead(d, meta); err != nil {
 		return diag.FromErr(err)
 	}
@@ -219,7 +215,6 @@ func _resourceVxlanRead(d *schema.ResourceData, meta interface{}) error {
 	d.Set("account", v.Account.Id)
 	d.Set("ippool", v.Ippool)
 
-	// clusters: сохраняем порядок конфига
 	apiClusters := make([]int, 0, len(v.Clusters))
 	for _, c := range v.Clusters {
 		apiClusters = append(apiClusters, c.Id)
@@ -249,7 +244,6 @@ func _resourceVxlanRead(d *schema.ResourceData, meta interface{}) error {
 		return err
 	}
 
-	// ipnets: сопоставление по name, порядок конфига сохраняем
 	byName := map[string]vm6api.VxLANipnet{}
 	for _, n := range v.Ipnets {
 		byName[n.Name] = n
