@@ -110,6 +110,9 @@ func Provider() *schema.Provider {
 			//        "vmmanager6_lxc_disk": resourceLxcDisk(),
 			//        "vmmanager6_pool":     resourcePool(),
 		},
+		DataSourcesMap: map[string]*schema.Resource{
+			"vmmanager6_account": dataSourceAccount(),
+		},
 
 		ConfigureFunc: providerConfigure,
 	}
