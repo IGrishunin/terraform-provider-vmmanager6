@@ -3,5 +3,5 @@ data "vmmanager6_account" "owner" {
 }
 
 output "owner_id" {
-  value = data.vmmanager6_account.owner.account_id
+  value = data.vmmanager6_account.owner.id
 }
